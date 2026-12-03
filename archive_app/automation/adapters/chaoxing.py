@@ -4,7 +4,7 @@ import re
 import time
 
 
-def download_after(page, action, timeout):
+def download_after(page, action, timeout, checkpoint=None):
     """Chaoxing can deliver exports in a transient popup instead of the parent."""
     received = []
     watched = []
@@ -23,6 +23,8 @@ def download_after(page, action, timeout):
         action()
         deadline = time.monotonic()+timeout/1000
         while not received and time.monotonic()<deadline:
+            if checkpoint:
+                checkpoint()
             page.wait_for_timeout(100)
             if errors:
                 raise PlatformExportFailed()
@@ -157,62 +159,6 @@ def visible_action(frame, labels):
     return None
 
 
-def export_attendance(page, section, timeout=60000):
-    """Discover export in live class UI. The permitted-network check is pending."""
-    blocked = []
-    def response_seen(response):
-        if '/v2/apis/class/getClassList' not in response.url:
-            return
-        try:
-            payload = response.json()
-            if re.search('封禁|勿使用.*(?:vpn|代理)|ip.*禁止',str(payload.get('errorMsg','')),re.I):
-                blocked.append(True)
-        except Exception:
-            pass
-    page.on('response', response_seen)
-    try:
-        page.get_by_text('班级活动', exact=True).click(timeout=timeout)
-        page.wait_for_selector('iframe#frame_content-hd',timeout=timeout)
-        frame = page.frame_locator('iframe#frame_content-hd')
-        for _ in range(timeout//250):
-            if blocked:
-                raise PlatformNetworkBlocked()
-            if describe_page(page)['verificationPresent']:
-                raise PlatformVerificationRequired()
-            classes = frame.get_by_text(section,exact=True).filter(visible=True)
-            if classes.count()==1:
-                classes.click()
-                break
-            if classes.count()>1:
-                raise PlatformNavigationRequired()
-            page.wait_for_timeout(250)
-        else:
-            raise PlatformNavigationRequired()
-        visited = set()
-        attendance_scope = False
-        for _ in range(8):
-            frame = page.frame_locator('iframe#frame_content-hd')
-            if blocked:
-                raise PlatformNetworkBlocked()
-            if describe_page(page)['verificationPresent']:
-                raise PlatformVerificationRequired()
-            labels = ('导出签到详情','导出签到记录','导出考勤记录','导出签到','导出考勤')
-            if attendance_scope:
-                labels += ('导出Excel','导出 Excel','导出')
-            export = visible_action(frame,labels)
-            if export:
-                return download_after(page,lambda:export.click(timeout=timeout),timeout)
-            navigate = visible_action(frame,('签到统计','考勤统计','签到','考勤','统计'))
-            if not navigate:
-                page.wait_for_timeout(1000)
-                continue
-            key = navigate.inner_text().strip()
-            if key in visited:
-                raise PlatformNavigationRequired()
-            visited.add(key)
-            attendance_scope |= key in ('签到统计','考勤统计','签到','考勤')
-            navigate.click()
-            page.wait_for_timeout(1000)
-        raise PlatformNavigationRequired()
-    finally:
-        page.remove_listener('response',response_seen)
+def export_attendance(page, course, state, persist, checkpoint, timeout=120000):
+    from .chaoxing_statistics import export_statistics
+    return export_statistics(page,course,state,persist,checkpoint,timeout)

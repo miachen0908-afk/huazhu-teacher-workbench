@@ -189,3 +189,19 @@ CREATE TABLE IF NOT EXISTS platform_task_downloads (
  task_id INTEGER NOT NULL REFERENCES sync_tasks(id), download_id INTEGER NOT NULL REFERENCES platform_downloads(id),
  PRIMARY KEY(task_id,download_id)
 );
+CREATE TABLE IF NOT EXISTS raw_material_roots (
+ id INTEGER PRIMARY KEY, term TEXT NOT NULL UNIQUE, directory TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS raw_material_files (
+ id INTEGER PRIMARY KEY, project_id INTEGER REFERENCES projects(id), root_id INTEGER REFERENCES raw_material_roots(id),
+ kind TEXT NOT NULL, relative_path TEXT NOT NULL, original_name TEXT NOT NULL, checksum TEXT NOT NULL,
+ CHECK ((project_id IS NOT NULL) != (root_id IS NOT NULL))
+);
+CREATE TABLE IF NOT EXISTS raw_download_context (
+ download_id INTEGER PRIMARY KEY REFERENCES platform_downloads(id), kind TEXT NOT NULL DEFAULT '',
+ term TEXT NOT NULL DEFAULT '', section_id INTEGER REFERENCES sections(id), status TEXT NOT NULL, note TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS raw_download_files (
+ download_id INTEGER NOT NULL REFERENCES platform_downloads(id), raw_id INTEGER NOT NULL REFERENCES raw_material_files(id),
+ PRIMARY KEY(download_id,raw_id)
+);

@@ -54,14 +54,23 @@ class CollectionRun:
                 # Stage-A collection registers raw files only.
                 db.execute('INSERT OR IGNORE INTO platform_connections(platform,entry_url) VALUES(?,?)',
                            (platform, PLATFORMS[platform]['entry_url']))
-                db.execute('INSERT INTO platform_downloads(platform,relative_path,original_name,checksum) VALUES(?,?,?,?)',
-                           (platform, relative, name, checksum))
-            entry = dict(platform=platform, name=name, path=relative, checksum=checksum)
+                identifier=db.execute('INSERT INTO platform_downloads(platform,relative_path,original_name,checksum) VALUES(?,?,?,?) RETURNING id',
+                                      (platform, relative, name, checksum)).fetchone()[0]
+            entry = dict(id=identifier,platform=platform, name=name, path=relative, checksum=checksum)
             self.data['downloads'].append(entry)
             self.save()
         except Exception:
             target.unlink(missing_ok=True)
             self.item(platform, '下载文件', 'failed', '原文件下载未完成，请在平台检查下载状态，完成后手动导入。')
+
+    def archive(self,kind,section=None,term=''):
+        from ..raw_materials import archive_download
+        entry=self.data['downloads'][-1]
+        result=archive_download(self.ws,entry['id'],kind,section,term)
+        entry['archive']=result
+        if result['status']!='archived':
+            self.item(entry['platform'],entry['name'],'manual_required',result['message'])
+        self.save()
 
     def finish(self, status='completed'):
         if status == 'completed' and any(item['status'] in ('manual_required', 'failed') for item in self.data['items']):

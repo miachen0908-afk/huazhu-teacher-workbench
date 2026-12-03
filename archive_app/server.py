@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import assignment_import, assignment_summary, attendance_import, grade_exports, grades, imports, material_batch, material_documents, shared_materials, quality_reports, review_import, rubrics, task_documents
+from . import assignment_import, assignment_summary, attendance_import, grade_exports, grades, imports, material_batch, material_documents, shared_materials, quality_reports, review_import, rubrics, task_documents, raw_materials
 from .media import KINDS
 from .workspace import STATUSES, Workspace, decoded, packed, path_input
 from .automation.service import service as platform_service
@@ -137,7 +137,57 @@ def pdf_image(workspace, path, page):
     return target
 
 
+def pick_import_file(ws,data):
+    info=raw_materials.location(ws,data['kind'],data.get('section'),data.get('term',''),create=True)
+    if sys.platform=='darwin':
+        script='on run argv\nreturn POSIX path of (choose file with prompt "选择原始资料" default location (POSIX file (item 1 of argv)))\nend run'
+        command=['osascript','-e',script,info['directory']]
+        env=None
+    elif sys.platform=='win32':
+        script='''[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Windows.Forms
+$picker=New-Object System.Windows.Forms.OpenFileDialog
+$picker.InitialDirectory=$env:HZ_PICK_INITIAL
+$picker.Filter='Teaching tables|*.xls;*.xlsx;*.csv;*.tsv;*.doc;*.docx|All files|*.*'
+if($picker.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($picker.FileName)}
+$picker.Dispose()'''
+        command=['powershell.exe','-NoProfile','-STA','-EncodedCommand',base64.b64encode(script.encode('utf-16-le')).decode()]
+        env={**os.environ,'HZ_PICK_INITIAL':info['directory']}
+    else:
+        raise ValueError('当前系统不支持本地选择器，请粘贴路径或上传文件。')
+    try:
+        result=subprocess.run(command,capture_output=True,encoding='utf-8',check=True,timeout=180,env=env)
+    except subprocess.CalledProcessError as error:
+        if sys.platform=='darwin' and '-128' in error.stderr: return {'path':'','directory':info['directory']}
+        raise ValueError('无法打开选择器，请粘贴路径或上传文件。') from error
+    return {'path':result.stdout.strip(),'directory':info['directory']}
+
+
+def upload_input(data):
+    if not data.get('path'): return data
+    if data.get('content'): raise ValueError('请只选择一种文件来源。')
+    path=path_input(data['path'])
+    if path.stat().st_size>assignment_import.MAX_UPLOAD: raise ValueError('请选择不超过 8 MB 的表格。')
+    return {**data,'name':path.name,'content':base64.b64encode(path.read_bytes()).decode()}
+
+
+def save_import_upload(ws,data,kind,result):
+    if data.get('phase')=='commit':
+        with tempfile.TemporaryDirectory(prefix='raw-import-') as directory:
+            source=Path(directory)/Path(data['name']).name
+            source.write_bytes(base64.b64decode(data['content']))
+            result['archiveWarning']=raw_materials.import_copy(ws,source,kind,section=data['section'])
+    return result
+
+
 def application_action(ws, action, data):
+    if action=='raw-organize':
+        return raw_materials.organize(ws,data.get('download'),data.get('kind'),data.get('section'),data.get('term',''))
+    if action=='raw-open':
+        path,_=raw_materials.download_path(ws,int(data['download']))
+        return open_local_folder(path.parent)
+    if action=='pick' and data.get('kind'):
+        return pick_import_file(ws,data)
     if action == 'platform-settings':
         return platform_service(ws).settings(data)
     if action == 'platform-task':
@@ -188,7 +238,8 @@ def application_action(ws, action, data):
     if action == 'archive-location':
         return ws.set_archive_location(data['path'], data['copy_projects'])
     if action == 'assignment-scores':
-        return assignment_import.assignment_action(ws, data)
+        data=upload_input(data)
+        return save_import_upload(ws,data,'assignments',assignment_import.assignment_action(ws, data))
     if action == 'assignment-summary':
         return assignment_summary.save_comments(ws, data['section'], data['updates'])
     if action == 'assignment-column':
@@ -212,9 +263,14 @@ def application_action(ws, action, data):
             rows = [r for r in rows if (r['term'], r['course_code'], r['code']) in selected]
         if not rows:
             raise ValueError('请至少选择一个教学班。')
-        return ws.schedule_import(path, rows, data.get('projects', True))
+        result=ws.schedule_import(path, rows, data.get('projects', True))
+        result['archiveWarning']=raw_materials.import_copy(ws,path,'schedule',rows=rows)
+        return result
     if action == 'roster-import':
-        return ws.roster_import(data['section'], path_input(data['path']))
+        path=path_input(data['path'])
+        result=ws.roster_import(data['section'], path)
+        result['archiveWarning']=raw_materials.import_copy(ws,path,'students',section=data['section'])
+        return result
     if action == 'scan':
         roots = list(dict.fromkeys(path_input(item, True) for item in data['paths']))
         roots = [root for root in roots if not any(other in root.parents for other in roots)]
@@ -228,7 +284,8 @@ def application_action(ws, action, data):
     if action == 'grade-final-task':
         return grades.set_final_task(ws, data['section'], data['task'])
     if action == 'attendance-import':
-        return attendance_import.attendance_action(ws, data)
+        data=upload_input(data)
+        return save_import_upload(ws,data,'attendance',attendance_import.attendance_action(ws, data))
     if action == 'attendance-rule':
         return grades.save_attendance_rule(ws, data['section'], data)
     if action == 'attendance-status':
@@ -463,17 +520,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(ws.overview())
             if url.path == '/api/platforms':
                 return self.respond(platform_service(ws).overview())
+            if url.path == '/api/raw-location':
+                query=parse_qs(url.query)
+                return self.respond(raw_materials.location(ws,query['kind'][0],int(query['section'][0]) if query.get('section') else None,query.get('term',[''])[0]))
             platform_file = re.fullmatch(r'/api/platform-downloads/(\d+)', url.path)
             if platform_file:
-                with ws.connect() as db:
-                    row = db.execute('SELECT relative_path,original_name FROM platform_downloads WHERE id=?',
-                                     (int(platform_file[1]),)).fetchone()
-                if row is None:
-                    raise ValueError('找不到该平台下载文件。')
-                path = (ws.directory / row['relative_path']).resolve()
-                if not path.is_relative_to((ws.directory / '平台下载').resolve()):
-                    raise ValueError('平台文件位置无效。')
-                return self.send_file(path, download=row['original_name'])
+                path,name=raw_materials.download_path(ws,int(platform_file[1]))
+                return self.send_file(path, download=name)
             material = re.fullmatch(r'/api/materials/(\d+)/(\d{2})(?:/(file(?:/(?:document|pages/\d+))?))?', url.path)
             if material:
                 project, number, kind = int(material[1]), material[2], material[3]

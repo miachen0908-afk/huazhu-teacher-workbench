@@ -43,7 +43,15 @@ const header = (name, detail='', actions='') => `<div class="panel-head"><div><h
 const field = (name, label, value='', opts='') => `<label class="label"><span>${safe(label)}</span><input name="${name}" value="${safe(value)}" ${opts}></label>`;
 const textArea = (name, label, value='', rows=3, placeholder='') => `<label class="label"><span>${safe(label)}</span><textarea name="${name}" rows="${rows}" placeholder="${safe(placeholder)}">${safe(value)}</textarea></label>`;
 const select = (name, label, options) => `<label class="label"><span>${safe(label)}</span><select name="${name}">${options}</select></label>`;
-const pathField = (name='path', label='本地文件路径', folder=false) => `<label class="label"><span>${safe(label)}</span><div class="inline-field"><input name="${name}" placeholder="从 Finder 拷贝路径后粘贴">${btn('选择','pick',{glyph:'folder',data:`data-field="${name}" data-folder="${folder?1:0}"`})}</div></label>`;
+const pathField = (name='path', label='本地文件路径', folder=false,context=null) => `<label class="label"><span>${safe(label)}</span><div class="inline-field"><input name="${name}" placeholder="选择文件或粘贴本地路径">${btn('选择','pick',{glyph:'folder',data:`data-field="${name}" data-folder="${folder?1:0}"`+(context?` data-kind="${context.kind}" data-section="${context.section||''}" data-term="${safe(context.term||'')}"`:'')})}</div></label>`;
+const rawInput=(kind,section,term='')=>pathField('path','从原始资料选择（也可粘贴其他文件路径）',false,{kind,section,term});
+async function importFileInput(values){
+  const path=String(values.get('path')||'').trim(),file=values.get('file');
+  if(path&&file?.size) throw new Error('请只选择路径或上传文件中的一种。');
+  if(path) return {path};
+  if(!file?.size||file.size>8*1024*1024) throw new Error('请选择不超过 8 MB 的表格。');
+  return {name:file.name,content:await readUpload(file)};
+}
 const form = (operation, content, submit='保存') => `<form data-form="${operation}"><div class="field-stack">${content}<div class="form-error" role="alert"></div></div><div class="form-actions">${btn('取消','close')}<button class="button primary" type="submit">${safe(submit)}</button></div></form>`;
 const empty = message => `<p class="empty">${safe(message)}</p>`;
 const termOfferings = () => state.overview.offerings.filter(o=>o.term===state.term);
@@ -287,7 +295,7 @@ function platformsPage(){
         ${btn('打开下载文件夹','platform-downloads',{className:'small',data:`data-platform="${key}"`})}</div>
         <hr><div class="actions">${Object.entries(platformData.exports?.[key]||{}).map(([action,label])=>btn(label,'platform-export',{
           glyph:'download',className:'primary',data:`data-platform="${key}" data-operation="${action}" ${busy?'disabled':''}`
-        })).join('')}</div>${key==='chaoxing'?'<p class="subtle">考勤导出待允许网络实测。平台若提示网络封禁，任务会停止，请切换网络后重试。</p>':''}</div></section>`;
+        })).join('')}</div>${key==='chaoxing'?'<p class="subtle">考勤导出按整门课程生成统计 ZIP 包。入口为统计 → 学情统计 → 一键导出，生成后从下载中心下载。</p>':''}</div></section>`;
     }).join('')}</div>
     <section class="panel">${header('导出任务及运行日志','遇到登录或验证码时，请在浏览器完成后继续任务。取消会保留已经下载的文件。')}
     <div class="table-wrap"><table><thead><tr><th>平台与操作</th><th>状态</th><th>结果与日志</th><th>操作</th></tr></thead><tbody>
@@ -300,23 +308,25 @@ function platformsPage(){
     ${['queued','running','awaiting_user'].includes(task.status)?btn('取消','platform-cancel',{className:'small',data:`data-id="${task.id}"`}):''}</td></tr>`).join('')}
     </tbody></table></div>${platformData.tasks.length?'':empty('选择平台及导出项目开始。')}</section>`+
     `<section class="panel">${header('已下载原始文件','原文件在本机保存，下载和校验均不会自动覆盖名单或成绩。')}
-    <div class="table-wrap"><table><thead><tr><th>文件</th><th>来源</th><th>时间</th><th>操作</th></tr></thead><tbody>
-    ${(platformData.downloads||[]).map(file=>`<tr><td>${safe(file.original_name)}</td><td>${safe(file.platform==='academic'?'教务系统':'学习通')}${file.task_id?` · 任务 ${file.task_id}`:''}</td><td>${safe(shortDate(file.created_at))}</td><td>${btn('下载文件','platform-file',{className:'small',glyph:'download',data:`data-id="${file.id}"`})}</td></tr>`).join('')}
+    <div class="panel-body">${btn('整理已有下载','raw-organize',{glyph:'folder'})}</div>
+    <div class="table-wrap"><table><thead><tr><th>文件</th><th>归属与保存位置</th><th>时间</th><th>操作</th></tr></thead><tbody>
+    ${(platformData.downloads||[]).map(file=>`<tr><td>${safe(file.original_name)}<span class="row-sub">${safe(file.kind||'待核对')}</span></td><td>${safe(file.section||'待确认归属')}<span class="row-sub">${safe(file.archiveNote||'待整理')}</span>${(file.locations||[]).map(l=>`<span class="row-sub">${safe(l.path)}${l.exists?'':'（文件缺失）'}</span>`).join('')}</td><td>${safe(shortDate(file.created_at))}</td><td><div class="actions">${btn('下载文件','platform-file',{className:'small',glyph:'download',data:`data-id="${file.id}"`})}${btn('打开文件位置','raw-open',{className:'small',glyph:'folder',data:`data-id="${file.id}"`})}${file.archiveStatus==='pending'&&file.kind!=='待核对'?btn('重试归档','raw-retry',{className:'small',data:`data-id="${file.id}"`}):''}${['archived','course_package'].includes(file.archiveStatus)?'':btn('核对归属并归档','raw-assign',{className:'small',data:`data-id="${file.id}"`})}</div></td></tr>`).join('')}
     </tbody></table></div>${platformData.downloads?.length?'':empty('完成导出后，原文件显示在这里。')}</section>`;
 }
 function platformExportDialog(platform,operation,courseId=state.offering){
   const label=platformData.exports?.[platform]?.[operation];
   if(!label) throw new Error('服务尚未更新，请重启工作台后刷新。');
-  const academic=platform==='academic';
+  const academic=platform==='academic', attendance=platform==='chaoxing'&&operation==='export-attendance';
   const courses=state.overview.offerings;
   const course=courses.find(c=>c.id===courseId)||courses[0];
   if(!academic&&!course) return showDialog(label,empty('请先导入教学任务或课表，建立课程与教学班后再导出学习通资料。'));
   const content=`<input type="hidden" name="platform" value="${platform}"><input type="hidden" name="operation" value="${operation}">`+
     (academic?field('term','学年学期（留空使用教务当前学期）',state.term,'maxlength="100" placeholder="2026-2027学年第一学期"'):
     `<label class="label"><span>本地课程与学期</span><select id="platform-export-course">${courses.map(c=>option(c.id,c.term+' · '+c.name,course.id)).join('')}</select></label>`+
-    `<input type="hidden" name="term" value="${safe(course.term)}">`+field('course','学习通课程名称（请与平台核对）',course.name,'required maxlength="200"')+
+    `<input type="hidden" name="term" value="${safe(course.term)}"><input type="hidden" name="offering" value="${course.id}">`+field('course','学习通课程名称（请与平台核对）',course.name,'required maxlength="200"')+
+    (attendance?'<p class="subtle">整门课程只导出一次统计压缩包，包含课程统计资料。系统将通过“统计 → 学情统计 → 一键导出”生成，并到下载中心下载本次 ZIP 文件。请解压后选择考勤表导入。</p><label><input type="checkbox" name="confirmed" required> 已核对学习通课程与学期</label>':
     `<fieldset class="field-stack"><legend>导出教学班</legend>${course.sections.map(s=>`<label><input type="checkbox" name="sections" value="${s.id}" checked> ${safe(s.name)} · ${safe(s.code)}</label>`).join('')}</fieldset>`+
-    `<label><input type="checkbox" name="confirmed" required> 已核对学习通课程及班号与所选教学班对应</label>`)+
+    `<label><input type="checkbox" name="confirmed" required> 已核对学习通课程及班号与所选教学班对应</label>`))+
     '<p class="subtle">此操作只读取和导出资料。任务运行时请保持平台浏览器开启。文件保存后先校验，仍由你在相应导入入口确认保存。</p>';
   showDialog(label,form('platform-export',content,'开始导出'));
 }
@@ -455,8 +465,8 @@ async function editAttendanceStatus(input){
 }
 function attendanceUpload(){
   attendanceDraft=null;
-  showDialog('导入学习通考勤记录',form('attendance-preview',`<label class="label"><span>签到详情统计表</span>
-    <input type="file" name="file" accept=".xls,.xlsx,.csv,.tsv" required></label>
+  showDialog('导入学习通考勤记录',form('attendance-preview',rawInput('attendance',state.gradeSection)+`<label class="label"><span>或上传其他位置的签到详情统计表</span>
+    <input type="file" name="file" accept=".xls,.xlsx,.csv,.tsv"></label>
     <p class="subtle">按学号匹配当前教学班。确认前可核对签到活动、匹配人数和待核对记录。</p>`,'预览签到'));
 }
 async function attendancePreview(target, sheet){
@@ -792,7 +802,7 @@ function refreshScoreWords(first=false){
   refreshAppraisal();
 }
 function scheduleDialog(){
-  showDialog('导入学期课表',form('schedule-preview',pathField()+field('term','学年学期（课表缺失时填写）','','placeholder="如 2026-2027学年第一学期"')+
+  showDialog('导入学期课表',form('schedule-preview',field('term','学年学期（课表缺失时填写）',state.term,'placeholder="如 2026-2027学年第一学期"')+rawInput('schedule',null,state.term)+
     '<p class="subtle">支持 .xls、.xlsx、.csv、.tsv。解析后先核对教学班，再确认导入。</p>','解析并预览'));
 }
 function showSchedulePreview(rows, source){
@@ -883,7 +893,8 @@ function showAssignmentUpload(){
   showDialog('导入学习通平时成绩',form('assignment-inspect',`
     <p class="subtle">${safe(offering().name)} · ${safe(section?.code||'')}</p>
     ${field('title','本次作业名称',`第${number}次平时作业`,'required maxlength="100"')}
-    <label class="label"><span>学习通成绩表（Excel）</span><input type="file" name="file" accept=".xlsx,.xls,.csv,.tsv,.docx,.doc" required>
+    ${rawInput('assignments',state.section)}
+    <label class="label"><span>或上传其他位置的学习通成绩表</span><input type="file" name="file" accept=".xlsx,.xls,.csv,.tsv,.docx,.doc">
       <small>主要支持 Excel（.xlsx、.xls），最大 8 MB。也可读取 CSV、TSV 和 Word 表格。</small></label>
     <p class="subtle">自动读取学号、姓名和总分，核对后导入为本次作业。</p>`,'预览成绩'));
 }
@@ -1145,6 +1156,23 @@ async function handleButton(button){
       await loadPlatforms();return;
     case 'platform-export': return platformExportDialog(button.dataset.platform,button.dataset.operation);
     case 'platform-file': return downloadArtifact(`/api/platform-downloads/${number}`,'平台原始文件');
+    case 'raw-open': return api('raw-open',{download:number});
+    case 'raw-retry': {
+      const result=await api('raw-organize',{download:number});await loadPlatforms();
+      return message(result.pending?'归档仍未完成，请查看保存位置提示。':'原始文件已归档');
+    }
+    case 'raw-organize': {
+      const result=await api('raw-organize',{});await loadPlatforms();
+      return message(`已归档 ${result.archived} 份，待核对或重试 ${result.pending} 份；原文件保留。`);
+    }
+    case 'raw-assign': {
+      const file=platformData.downloads.find(f=>f.id===number);
+      const sections=state.overview.offerings.flatMap(c=>c.sections.map(s=>option(s.id,c.term+' · '+c.name+' · '+s.code+' '+s.name)));
+      return showDialog('核对原始文件归属',form('raw-assign',`<input type="hidden" name="download" value="${number}"><p>${safe(file.original_name)}</p>`+
+        select('kind','资料类型',Object.entries({schedule:'学期课表',students:'学生名单',attendance:'考勤记录',assignments:'平时成绩'}).map(([k,v])=>option(k,v)).join(''))+
+        select('section','所属教学班（学期共用课表请留空）',option('','学期共用资料')+sections.join(''))+
+        field('term','学年学期',state.term,'required')+'<p class="subtle">请核对归属后确认，旧下载文件会保留。</p>','确认归档'));
+    }
     case 'platform-cancel':
       await api('platform-cancel',{task:number});await loadPlatforms();return;
     case 'platform-downloads': return api('platform-downloads',{platform:button.dataset.platform});
@@ -1250,7 +1278,7 @@ async function handleButton(button){
     }
     case 'roster': {
       const section=sectionBy(number);
-      return showDialog('导入学生名单',form('roster-import',`<input type="hidden" name="section" value="${number}"><p>${safe(section.code+' '+section.name)}</p>${pathField()}<p class="subtle">支持正式名单或学习通签到明细。记录按学号合并，签到原始列随来源保留。</p>`,'导入名单'));
+      return showDialog('导入学生名单',form('roster-import',`<input type="hidden" name="section" value="${number}"><p>${safe(section.code+' '+section.name)}</p>${rawInput('students',number)}<p class="subtle">支持正式名单或学习通签到明细。记录按学号合并，签到原始列随来源保留。</p>`,'导入名单'));
     }
     case 'roster-show': {
       const o=offering(), section=sectionBy(number);
@@ -1281,7 +1309,8 @@ async function handleButton(button){
       return showDialog(source.label,`<div class="preview">${mediaView({id:number,name:source.label},true)}</div>`,true);
     }
     case 'pick': {
-      const result=await api('pick',{folder:button.dataset.folder==='1'});
+      const result=await api('pick',{folder:button.dataset.folder==='1',kind:button.dataset.kind,section:Number(button.dataset.section)||null,
+        term:button.closest('form')?.elements.namedItem('term')?.value||button.dataset.term||''});
       if(result.path) button.closest('.inline-field').querySelector('input').value=result.path;
       return;
     }
@@ -1362,8 +1391,12 @@ async function submitForm(target, submitter){
   const optionalId=name=>Number(value(name))||null;
   let result,status;
   switch(type){
+    case 'raw-assign': {
+      const result=await api('raw-organize',{download:+value('download'),kind:value('kind'),section:optionalId('section'),term:value('term')});
+      dialog.close();await loadPlatforms();return message(result.pending?'归档未完成，请核对归属、归档项目及保存位置。':'原始资料已归档');
+    }
     case 'platform-export':
-      await api('platform-task',{platform:value('platform'),action:value('operation'),term:value('term'),course:value('course'),sections:values.getAll('sections').map(Number)});
+      await api('platform-task',{platform:value('platform'),action:value('operation'),term:value('term'),course:value('course'),offering:optionalId('offering'),sections:values.getAll('sections').map(Number)});
       dialog.close();await loadPlatforms();return message('导出任务已开始，请查看进度和下载结果');
     case 'platform-settings':
       await api(type,{platform:value('platform'),entry_url:value('entry_url'),account_label:value('account_label')});
@@ -1457,10 +1490,7 @@ async function submitForm(target, submitter){
       dialog.close();return;
     }
     case 'attendance-preview': {
-      const file=values.get('file');
-      if(!file?.size || file.size>8*1024*1024) throw new Error('请选择不超过 8 MB 的签到表。');
-      const content=await readUpload(file);
-      attendanceDraft={name:file.name,content,section:state.gradeSection};
+      attendanceDraft={...await importFileInput(values),section:state.gradeSection};
       return attendancePreview(target);
     }
     case 'attendance-commit': {
@@ -1468,7 +1498,7 @@ async function submitForm(target, submitter){
       attendanceDraft=null;
       dialog.close();
       await loadGrades();
-      return message(`已导入 ${result.imported} 名学生的签到记录`);
+      return message(`已导入 ${result.imported} 名学生的签到记录${result.archiveWarning?'；原始文件归档未完成：'+result.archiveWarning:''}`);
     }
     case 'assignment-summary': {
       if(state.assignmentSaving||!assignmentChangeCount()) return;
@@ -1489,20 +1519,18 @@ async function submitForm(target, submitter){
       }
     }
     case 'assignment-inspect': {
-      const file=values.get('file'), section=state.section;
+      const section=state.section;
       if(!section) throw new Error('请选择教学班。');
       const title=value('title');
       if(!title) throw new Error('请填写本次作业名称。');
-      if(!file?.size || file.size>8*1024*1024) throw new Error('请选择不超过 8 MB 的成绩表。');
-      const content=await readUpload(file);
-      const draft={name:file.name,content,section,title};
+      const draft={...await importFileInput(values),section,title};
       const result=await api('assignment-scores',{...draft,simple:true,phase:'preview'});
       if(!target.isConnected||!dialog.open) return;
       assignmentDraft={...draft,signature:result.signature};
       return showAssignmentPreview(result);
     }
     case 'assignment-commit': {
-      const result=await api('assignment-scores',assignmentPayload('commit'));
+      result=await api('assignment-scores',assignmentPayload('commit'));
       state.section=assignmentDraft.section;
       assignmentDraft=null;
       await reload();
@@ -1638,7 +1666,7 @@ async function submitForm(target, submitter){
     if(isReviewPage(state.page)&&type==='task') await loadReview(state.task,true);
     draw();
   }
-  message(status);
+  message(status+(result?.archiveWarning?'；原始文件归档未完成：'+result.archiveWarning:''));
 }
 window.addEventListener('focus',refreshMaterialProject);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden) refreshMaterialProject();});
@@ -1652,7 +1680,7 @@ dialog.addEventListener('close',()=>{
 document.addEventListener('click',async event=>{
   const button=event.target.closest('[data-action]');
   if(!button) return;
-  const busy=['material-batch','material-choose','material-open','material-edit','pick','pick-work-files','group-image-reparse','project-create','open-project','open-archive','restore','export-grades','export-appraisals','export-quality'].includes(button.dataset.action);
+  const busy=['material-batch','material-choose','material-open','material-edit','pick','pick-work-files','group-image-reparse','project-create','open-project','open-archive','restore','export-grades','export-appraisals','export-quality','raw-organize','raw-open'].includes(button.dataset.action);
   if(busy) button.disabled=true;
   try{await handleButton(button);}catch(error){
     const area=dialog.open&&$('.form-error',dialog);

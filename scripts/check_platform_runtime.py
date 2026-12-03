@@ -119,7 +119,7 @@ def main():
                 export_assignment(workspace, entry)
             export_students(workspace,'TEST-01')
             export_assignment(workspace,entries[0])  # Reactivate the hidden assignment iframe.
-            export_attendance(workspace,'TEST-01')
+            # Course-level statistics generation/resume is covered separately by test_statistics_export.
             academic = manager.contexts['academic'].new_page()
             export_schedule(academic, url, 'Test term')
             _,term=export_teaching_tasks(academic,url,'Test term')
@@ -133,7 +133,7 @@ def main():
             else:
                 raise AssertionError('Platform script errors must not be marked as downloaded')
             assert Fixture.posts == 0
-            print('PASS browser launch, encrypted session reuse, asynchronous popup, two assignment exports, roster export without frame name, attendance UI discovery, schedule/task exports, zero form submissions')
+            print('PASS browser launch, encrypted session reuse, asynchronous popup, assignment/roster exports, hidden iframe activation, schedule/task exports, platform error handling, zero form submissions')
         finally:
             manager.close()
             server.shutdown()

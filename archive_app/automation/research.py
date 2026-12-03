@@ -74,6 +74,7 @@ def collect_academic(context, page, entry_url, term, run, timeout):
         rows = schedule(path, term)
         if not rows:
             raise ValueError('课表没有可识别的教学班。')
+        run.archive('schedule',term=term)
         run.item('academic', '学期课表', 'downloaded', f'原课表已下载并解析出 {len(rows)} 个教学班，等待教师确认后手动导入。')
     except Exception:
         run.item('academic', '学期课表', 'manual_required',
@@ -97,11 +98,17 @@ def collect_chaoxing(context, page, course, rosters, run, timeout):
                 raise ValueError('未收到完整下载文件。')
             path = run.ws.directory / run.data['downloads'][-1]['path']
             count = validate_assignment(path, rosters[entry['section']])
+            with run.ws.connect() as db:
+                candidates=db.execute('''SELECT s.id FROM sections s JOIN offerings o ON o.id=s.offering_id
+                    JOIN courses c ON c.id=o.course_id JOIN terms t ON t.id=o.term_id
+                    WHERE c.name=? AND t.name=? AND s.code=?''',(course,run.data['term'],entry['section'])).fetchall()
+            if len(candidates)!=1: raise ValueError('教学班无法唯一确认。')
+            run.archive('assignments',section=candidates[0]['id'],term=run.data['term'])
             run.item('chaoxing', item, 'downloaded', f'已下载并核对 {count} 个学号。原成绩保留，后续由教师确认导入。')
         except Exception:
             run.item('chaoxing', item, 'manual_required', '下载或名单校验未完成。请在该作业、该班的批阅页点击导出成绩，并在工作台预览核对。')
     run.item('chaoxing', '考勤记录', 'manual_required',
-             '班级活动入口曾提示网络出口被封禁，考勤导出路径仍待恢复访问后核实。请在允许的网络中手动下载签到详情统计。')
+             '请进入本课程“统计 → 学情统计 → 一键导出”，等待生成后到“下载中心”下载本次 ZIP 压缩包。整门课程只导出一次，解压后选择考勤表在工作台导入。')
     run.item('chaoxing', '学生作业附件', 'manual_required',
              '批阅页的更多菜单已观察到导出作业附件入口，批量打包和文件规模尚未验证，请手动选择所需附件下载。')
     return workspace

@@ -100,6 +100,7 @@ class Workspace:
             db.execute('BEGIN IMMEDIATE')
             projects = [dict(r) for r in db.execute('SELECT id,directory FROM projects ORDER BY id')]
             projects += [{'id':-r['offering_id'],'directory':r['directory']} for r in db.execute('SELECT offering_id,directory FROM course_material_documents GROUP BY offering_id,directory')]
+            projects += [{'id':'raw-'+str(r['id']),'directory':r['directory']} for r in db.execute('SELECT id,directory FROM raw_material_roots')]
             copies = []
             targets = set()
             for project in projects:
@@ -108,7 +109,7 @@ class Workspace:
                     raise ValueError('请选择教学班文件夹之外的目录作为归档总目录。')
                 if not copy_projects:
                     continue
-                target = root.joinpath(*source.parts[-3:])
+                target = root.joinpath(*source.parts[-2 if isinstance(project['id'],str) else -3:])
                 if target.resolve() == source.resolve():
                     continue
                 if not source.is_dir():
@@ -135,10 +136,11 @@ class Workspace:
             except OSError as error:
                 raise ValueError(f'无法写入所选归档位置。请检查目录权限、剩余空间和已有副本。{root}') from error
 
-            db.executemany('UPDATE projects SET directory=? WHERE id=?', ((str(target), pid) for pid, _, target in copies if pid>0))
-            db.executemany('UPDATE course_material_documents SET directory=? WHERE offering_id=?', ((str(target), -pid) for pid, _, target in copies if pid<0))
+            db.executemany('UPDATE projects SET directory=? WHERE id=?', ((str(target), pid) for pid, _, target in copies if isinstance(pid,int) and pid>0))
+            db.executemany('UPDATE course_material_documents SET directory=? WHERE offering_id=?', ((str(target), -pid) for pid, _, target in copies if isinstance(pid,int) and pid<0))
+            db.executemany('UPDATE raw_material_roots SET directory=? WHERE id=?', ((str(target), int(pid[4:])) for pid, _, target in copies if isinstance(pid,str)))
             db.execute('INSERT INTO archive_settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET directory=excluded.directory', (str(root),))
-        return {'directory': str(root), 'copied': sum(pid>0 for pid,_,_ in copies), 'sharedCopied':sum(pid<0 for pid,_,_ in copies)}
+        return {'directory': str(root), 'copied': sum(isinstance(pid,int) and pid>0 for pid,_,_ in copies), 'sharedCopied':sum(isinstance(pid,int) and pid<0 for pid,_,_ in copies)}
 
     def source(self, db, kind, path, offering=None, section=None):
         db.execute('INSERT OR IGNORE INTO sources(kind,path,label,offering_id,section_id) VALUES(?,?,?,?,?)',
@@ -186,6 +188,8 @@ class Workspace:
                                                               (section, str(directory))).fetchone()[0]
         for segment in ('01 原始资料', '02 学生作品索引', '03 正式归档材料'):
             (directory / segment).mkdir(parents=True, exist_ok=True)
+        for kind in ('学期课表','学生名单','考勤记录','平时成绩'):
+            (directory / '01 原始资料' / kind).mkdir(exist_ok=True)
         for number, title in enumerate(MATERIALS, 1):
             label = f'{number:02}'
             (directory / '03 正式归档材料' / f'{label} {title}').mkdir(exist_ok=True)

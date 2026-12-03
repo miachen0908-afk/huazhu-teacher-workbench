@@ -8,6 +8,7 @@ import threading
 
 from .adapters import PLATFORMS, clean_url
 from .browser_manager import BrowserManager
+from .adapters.chaoxing_statistics import StatisticsAwaiting
 from .tasks import EXPORTS, options_for, execute, NeedsLogin, JobCancelled
 from ..workspace import packed
 
@@ -60,6 +61,9 @@ class SyncService:
                     'SELECT message,created_at FROM sync_task_logs WHERE task_id=? ORDER BY id', (task['id'],))]
             downloads = [dict(row) for row in db.execute('''SELECT d.*,l.task_id FROM platform_downloads d
                 LEFT JOIN platform_task_downloads l ON l.download_id=d.id ORDER BY d.id DESC LIMIT 60''')]
+            from ..raw_materials import describe
+            for item in downloads:
+                item.update(describe(db,item))
         return {'connections': connections, 'tasks': tasks, 'downloads': downloads, 'exports': EXPORTS, 'stage': 'collection'}
 
     def settings(self, data):
@@ -158,7 +162,10 @@ class SyncService:
                                     db.execute('INSERT OR IGNORE INTO platform_task_downloads VALUES(?,?)',(task,download))
                                 if not db.execute('SELECT status FROM sync_tasks WHERE id=?',(task,)).fetchone()[0]=='cancelled':
                                     self.update(db,task,'running',message,snapshot,progress)
-                        result = execute(self.ws,manager,platform,action,options,url,emit,cancelled)
+                        def save_options(options):
+                            with self.ws.connect() as db:
+                                db.execute('UPDATE sync_task_options SET payload=? WHERE task_id=?',(packed(options),task))
+                        result = execute(self.ws,manager,platform,action,options,url,emit,cancelled,save_options)
                         success = sum(i['status']=='completed' for i in result['items'])
                         pending = len(result['items'])-success
                         connection = 'teacher_confirmed'
@@ -195,6 +202,10 @@ class SyncService:
                         if action == 'confirm-login' and confirmed:
                             db.execute("""UPDATE sync_tasks SET status='completed',progress=100,message='教师已完成登录确认。'
                                 WHERE platform=? AND status='awaiting_user' AND action IN ('connect','relogin','confirm-login')""", (platform,))
+                except StatisticsAwaiting as error:
+                    with self.ws.connect() as db:
+                        if db.execute('SELECT status FROM sync_tasks WHERE id=?',(task,)).fetchone()[0]!='cancelled':
+                            self.update(db,task,'awaiting_user',error.message)
                 except NeedsLogin:
                     with self.ws.connect() as db:
                         if db.execute('SELECT status FROM sync_tasks WHERE id=?',(task,)).fetchone()[0]!='cancelled':
