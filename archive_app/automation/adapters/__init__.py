@@ -25,6 +25,10 @@ class PlatformNavigationRequired(Exception):
     pass
 
 
+class PlatformExportFailed(Exception):
+    pass
+
+
 def clean_url(value):
     parsed = urlsplit(value)
     if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:

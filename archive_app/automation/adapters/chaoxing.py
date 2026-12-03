@@ -1,5 +1,5 @@
 """Read-only navigation established from the teacher's live Chaoxing session."""
-from . import clean_url, describe_page, PlatformVerificationRequired, PlatformNetworkBlocked, PlatformNavigationRequired
+from . import clean_url, describe_page, PlatformVerificationRequired, PlatformNetworkBlocked, PlatformNavigationRequired, PlatformExportFailed
 import re
 import time
 
@@ -8,10 +8,14 @@ def download_after(page, action, timeout):
     """Chaoxing can deliver exports in a transient popup instead of the parent."""
     received = []
     watched = []
+    errors = []
+    def on_error(error):
+        errors.append(True)  # Do not persist platform script errors containing URLs or personal data.
     def on_download(download):
         received.append(download)
     def watch(target):
         target.on('download',on_download)
+        target.on('pageerror',on_error)
         watched.append(target)
     watch(page)
     page.context.on('page',watch)
@@ -20,6 +24,8 @@ def download_after(page, action, timeout):
         deadline = time.monotonic()+timeout/1000
         while not received and time.monotonic()<deadline:
             page.wait_for_timeout(100)
+            if errors:
+                raise PlatformExportFailed()
         if not received:
             if describe_page(page)['verificationPresent']:
                 raise PlatformVerificationRequired()
@@ -29,6 +35,7 @@ def download_after(page, action, timeout):
         page.context.remove_listener('page',watch)
         for target in watched:
             target.remove_listener('download',on_download)
+            target.remove_listener('pageerror',on_error)
 
 
 def course_workspace(context, space_page, course_name, timeout=60000):

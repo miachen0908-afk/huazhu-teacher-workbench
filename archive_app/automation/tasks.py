@@ -1,5 +1,5 @@
 """Download jobs. Platform data remains in raw files until the teacher imports it."""
-from .adapters import describe_page, PlatformVerificationRequired, PlatformNetworkBlocked, PlatformNavigationRequired
+from .adapters import describe_page, PlatformVerificationRequired, PlatformNetworkBlocked, PlatformNavigationRequired, PlatformExportFailed
 from .adapters.academic import export_teaching_tasks
 from .adapters.chaoxing import course_workspace, open_assignments, assignment_entries, export_assignment
 from .. import imports
@@ -158,6 +158,9 @@ def execute(ws, manager, platform, action, options, entry_url, emit, cancelled):
             except PlatformNavigationRequired:
                 result['items'].append({'label':label,'status':'failed','message':'无法在当前页面唯一确认班级、统计或导出入口。请在平台核对后重试，原手动导入入口仍可使用。'})
                 emit(label+'：需要核对平台页面。',None,result)
+            except PlatformExportFailed:
+                result['items'].append({'label':label,'status':'failed','message':'平台的导出页面脚本报错，未生成文件。请在学习通刷新核对后重试或手动导出。'})
+                emit(label+'：平台导出页面报错，已保留其他下载结果。',None,result)
             except Exception:
                 result['items'].append({'label': label, 'status':'failed', 'message':'未完成导出，请检查登录、班号、网络和平台页面后重试。'})
                 emit(label + '：未完成，已保留其他下载结果。', None, result)

@@ -7,7 +7,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from archive_app.automation.browser_manager import BrowserManager
-from archive_app.automation.adapters.chaoxing import course_workspace, open_assignments, assignment_entries, export_assignment, export_students, export_attendance
+from archive_app.automation.adapters.chaoxing import course_workspace, open_assignments, assignment_entries, export_assignment, export_students, export_attendance, download_after
+from archive_app.automation.adapters import PlatformExportFailed
 from archive_app.automation.adapters.academic import export_schedule, export_teaching_tasks
 
 
@@ -41,7 +42,8 @@ class Fixture(BaseHTTPRequestHandler):
             '/roster': '<a id="clazzManageIteam">班级管理</a><div id="clazzSort"><p class="clazzName" onclick="document.querySelector(\'#className span\').innerText=this.innerText">TEST-01</p></div><div id="className"><span class="nameLong_font">TEST-01</span></div><div id="changeclazzpop" hidden>TEST-01</div><a href="/download" download>导出学生名单</a>',
             '/activity': '<a href="/activity-class">TEST-01</a>',
             '/activity-class': '<a href="/attendance-stat">签到统计</a>',
-            '/attendance-stat': '<a href="/download" download>导出签到详情</a>'
+            '/attendance-stat': '<a href="/download" download>导出签到详情</a>',
+            '/broken-export': '<button onclick="throw new Error(\'platform fixture error\')">导出</button>'
         }
         if parsed_path in pages:
             payload = ('<html><meta charset="utf-8"><body>' + pages[parsed_path] + '</body></html>').encode()
@@ -122,6 +124,14 @@ def main():
             export_schedule(academic, url, 'Test term')
             _,term=export_teaching_tasks(academic,url,'Test term')
             assert term=='Test term'
+            broken=manager.contexts['academic'].new_page()
+            broken.goto(url+'broken-export')
+            try:
+                download_after(broken,lambda:broken.get_by_role('button',name='导出').click(),1000)
+            except PlatformExportFailed:
+                pass
+            else:
+                raise AssertionError('Platform script errors must not be marked as downloaded')
             assert Fixture.posts == 0
             print('PASS browser launch, encrypted session reuse, asynchronous popup, two assignment exports, roster export without frame name, attendance UI discovery, schedule/task exports, zero form submissions')
         finally:
