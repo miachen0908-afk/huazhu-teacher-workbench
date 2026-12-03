@@ -20,8 +20,8 @@ const paths = {
   plus:'<path d="M12 5v14M5 12h14"/>', file:'<path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zm0 0v7h7M8 14h8m-8 3h6"/>',
 };
 const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${paths[name] || paths.file}</svg>`;
-const nav = {home:['归档工作台','home'],courses:['课程管理','courses'],review:['作品评阅','review'],
-  platforms:['平台同步','upload'],grades:['成绩计算','check'],academic:['教务系统','file'],sources:['资料与模板','folder']};
+const nav = {home:['归档工作台','home'],platforms:['平台同步','upload'],courses:['课程管理','courses'],review:['作品评阅','review'],
+  grades:['成绩计算','check'],academic:['教务系统','file'],sources:['资料与模板','folder']};
 const reviewPages={'review-final':'期末作品','review-assignments':'平时作业'};
 const gradePages={'grade-attendance':'考勤表','grade-process':'过程性成绩','grade-entry':'成绩录入粘贴'};
 const academicPages={'academic-entry':'成绩录入粘贴','academic-quality':'课程考核质量分析'};
