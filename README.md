@@ -20,7 +20,7 @@ macOS 如果系统不允许打开脚本，可在终端进入项目文件夹运�
 
 - 基础依赖：openpyxl、PyMuPDF、Playwright、cryptography，由安装脚本按 `requirements.txt` 安装。
 - Word 预览、旧版 XLS/DOC 转换需要另外安装 LibreOffice。Office/WPS 可用于编辑原格式归档材料。
-- 平台同步还需在项目终端执行 `.venv/bin/python -m playwright install chromium`；Windows 对应 `.venv\Scripts\python.exe -m playwright install chromium`。平台同步为阶段 A 功能，需人工登录；不能下载的内容保留手动入口。
+- 平台同步还需在项目终端执行 `.venv/bin/python -m playwright install chromium`；Windows 对应 `.venv\Scripts\python.exe -m playwright install chromium`。连接并人工登录后，可发起教学任务、学生名单及平时成绩导出。考勤入口仍待允许网络实测，遇到封禁或未识别页面时停止并提示。原文件下载后需通过现有导入入口核对保存。
 - 内置中文图片识别资源，安装后图片识别可离线运行。
 - 部分视频编码能否播放取决于浏览器，FFmpeg/FFprobe 可补充媒体信息检测。
 

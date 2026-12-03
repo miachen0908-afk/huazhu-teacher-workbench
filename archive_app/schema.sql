@@ -182,3 +182,10 @@ CREATE TABLE IF NOT EXISTS platform_downloads (
 CREATE TABLE IF NOT EXISTS platform_runtime (
  id INTEGER PRIMARY KEY CHECK(id=1), pid INTEGER NOT NULL, port INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sync_task_options (
+ task_id INTEGER PRIMARY KEY REFERENCES sync_tasks(id), payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS platform_task_downloads (
+ task_id INTEGER NOT NULL REFERENCES sync_tasks(id), download_id INTEGER NOT NULL REFERENCES platform_downloads(id),
+ PRIMARY KEY(task_id,download_id)
+);

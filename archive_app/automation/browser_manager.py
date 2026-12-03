@@ -18,6 +18,7 @@ class BrowserManager:
         self.contexts = {}
         self.browser = None
         self.store = SessionStore(directory)
+        self.receipts = {}
 
     def start(self):
         if self.driver is None:
@@ -37,7 +38,10 @@ class BrowserManager:
                 self.watch_downloads(platform, page)
         context = self.contexts[platform]
         page = context.pages[0] if context.pages else context.new_page()
-        page.goto(url, wait_until='domcontentloaded', timeout=20000)
+        # Some portals wait minutes for optional scripts before DOMContentLoaded.
+        # Wait for the actual document and visible body, then inspect its controls.
+        page.goto(url, wait_until='commit', timeout=30000)
+        page.locator('body').wait_for(state='visible', timeout=20000)
         page.bring_to_front()
         result = describe_page(page)
         result["browserVersion"] = self.browser.version
@@ -47,6 +51,8 @@ class BrowserManager:
         page.on('download', lambda download: self.download(platform, download))
 
     def download(self, platform, download):
+        if download in self.receipts:
+            return self.receipts[download]
         folder = self.directory / '平台下载' / platform
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         original = Path(download.suggested_filename).name
@@ -57,10 +63,15 @@ class BrowserManager:
             if os.name != 'nt':
                 path.chmod(0o600)
             checksum = hashlib.sha256(path.read_bytes()).hexdigest()
-            self.record_download(platform, str(path.relative_to(self.directory)), original, checksum)
+            relative = str(path.relative_to(self.directory))
+            identifier = self.record_download(platform, relative, original, checksum)
+            result = {'id': identifier, 'path': relative, 'name': original, 'checksum': checksum}
+            self.receipts[download] = result
+            return result
         except Exception:
             path.unlink(missing_ok=True)
             self.record_download(platform, '', '', '')
+            return None
 
     def inspect(self, platform):
         context = self.contexts.get(platform)

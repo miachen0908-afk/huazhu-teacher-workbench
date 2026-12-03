@@ -269,33 +269,56 @@ async function loadPlatforms(){
   }
 }
 function platformsPage(){
-  const intro=title('平台同步','阶段 A · 在本机浏览器登录，读取页面结构并记录下载结果。');
+  const intro=title('平台同步','登录教学平台，按学期、课程和教学班导出原始资料。');
   if(!platformData) return intro+empty('正在读取平台连接…');
-  const actions={connect:'连接平台',relogin:'重新登录',inspect:'读取当前页面', 'confirm-login':'我已完成登录',disconnect:'断开连接'};
-  return intro+`<div class="callout small">首次连接后，请在新打开的浏览器中完成登录和验证码。进入需要调研的页面后点击「读取当前页面」。下载测试由教师在平台页面操作，原文件会保存在本地平台下载目录。</div>
+  const actions={connect:'连接平台',relogin:'重新登录',inspect:'读取当前页面', 'confirm-login':'我已完成登录',disconnect:'断开连接',...Object.assign({},...Object.values(platformData.exports||{}))};
+  return intro+`<div class="callout small">首次使用先连接平台，在浏览器中完成登录及验证，再点击「我已完成登录」。选择下方导出项目后，系统自动操作并保存原始文件。下载结果可在本页领取，再通过原有导入入口预览核对。</div>
     <div class="platform-connections">${platformData.connections.map(connection=>{
       const key=connection.platform;
       const busy=platformData.tasks.some(task=>task.platform===key&&['queued','running'].includes(task.status));
       return `<section class="panel">${header(connection.name,connection.statusLabel)}
         <div class="panel-body field-stack"><p class="subtle">账号备注 ${safe(connection.account_label||'待教师填写')}<br>
-        最近调研 ${safe(shortDate(connection.last_inspected)||'尚未调研')}<br>已记录下载 ${connection.downloads} 份</p>
+        最近操作 ${safe(shortDate(connection.last_inspected)||'尚无记录')}<br>已记录下载 ${connection.downloads} 份</p>
         <p class="subtle platform-entry">${safe(connection.entry_url)}</p>
-        <div class="actions">${Object.entries(actions).map(([action,label])=>btn(label,'platform-run',{
+        <div class="actions">${Object.entries(actions).filter(([action])=>!action.startsWith('export-')).map(([action,label])=>btn(label,'platform-run',{
           className:action==='connect'?'primary':'small',data:`data-platform="${key}" data-operation="${action}" ${busy?'disabled':''}`
         })).join('')}</div><div class="actions">
         ${btn('连接设置','platform-settings',{className:'small',data:`data-platform="${key}" ${busy?'disabled':''}`})}
-        ${btn('打开下载文件夹','platform-downloads',{className:'small',data:`data-platform="${key}"`})}</div></div></section>`;
+        ${btn('打开下载文件夹','platform-downloads',{className:'small',data:`data-platform="${key}"`})}</div>
+        <hr><div class="actions">${Object.entries(platformData.exports?.[key]||{}).map(([action,label])=>btn(label,'platform-export',{
+          glyph:'download',className:'primary',data:`data-platform="${key}" data-operation="${action}" ${busy?'disabled':''}`
+        })).join('')}</div>${key==='chaoxing'?'<p class="subtle">考勤导出待允许网络实测。平台若提示网络封禁，任务会停止，请切换网络后重试。</p>':''}</div></section>`;
     }).join('')}</div>
-    <section class="panel">${header('调研任务及运行日志','账号登录状态由教师确认，页面结构记录保留在本机。')}
+    <section class="panel">${header('导出任务及运行日志','遇到登录或验证码时，请在浏览器完成后继续任务。取消会保留已经下载的文件。')}
     <div class="table-wrap"><table><thead><tr><th>平台与操作</th><th>状态</th><th>结果与日志</th><th>操作</th></tr></thead><tbody>
     ${platformData.tasks.map(task=>`<tr><td>${safe(platformData.connections.find(c=>c.platform===task.platform)?.name)}<span class="row-sub">${safe(actions[task.action])}</span></td>
-    <td>${tag(task.statusLabel,task.status==='failed'?'warn':task.status==='completed'?'good':'info')}</td>
+    <td>${tag(task.statusLabel,task.status==='failed'||task.status==='completed_with_errors'?'warn':task.status==='completed'?'good':'info')}<span class="row-sub">${task.progress}%</span></td>
     <td><p>${safe(task.message)}</p><details><summary>查看日志及页面结构</summary>
     ${task.logs.map(log=>`<p class="subtle">${safe(shortDate(log.created_at))} ${safe(log.message)}</p>`).join('')}
     <pre class="platform-snapshot">${safe(JSON.stringify(JSON.parse(task.snapshot),null,2))}</pre></details></td>
-    <td>${['failed','cancelled'].includes(task.status)?btn('重试','platform-run',{className:'small',data:`data-platform="${task.platform}" data-operation="${task.action}"`}):''}
+    <td>${['failed','cancelled','completed_with_errors','awaiting_user'].includes(task.status)?btn(task.status==='awaiting_user'?'继续':'重试','platform-run',{className:'small',data:`data-platform="${task.platform}" data-operation="${task.action}" data-task-id="${task.id}"`}):''}
     ${['queued','running','awaiting_user'].includes(task.status)?btn('取消','platform-cancel',{className:'small',data:`data-id="${task.id}"`}):''}</td></tr>`).join('')}
-    </tbody></table></div>${platformData.tasks.length?'':empty('连接平台后生成调研任务。')}</section>`;
+    </tbody></table></div>${platformData.tasks.length?'':empty('选择平台及导出项目开始。')}</section>`+
+    `<section class="panel">${header('已下载原始文件','原文件在本机保存，下载和校验均不会自动覆盖名单或成绩。')}
+    <div class="table-wrap"><table><thead><tr><th>文件</th><th>来源</th><th>时间</th><th>操作</th></tr></thead><tbody>
+    ${(platformData.downloads||[]).map(file=>`<tr><td>${safe(file.original_name)}</td><td>${safe(file.platform==='academic'?'教务系统':'学习通')}${file.task_id?` · 任务 ${file.task_id}`:''}</td><td>${safe(shortDate(file.created_at))}</td><td>${btn('下载文件','platform-file',{className:'small',glyph:'download',data:`data-id="${file.id}"`})}</td></tr>`).join('')}
+    </tbody></table></div>${platformData.downloads?.length?'':empty('完成导出后，原文件显示在这里。')}</section>`;
+}
+function platformExportDialog(platform,operation,courseId=state.offering){
+  const label=platformData.exports?.[platform]?.[operation];
+  if(!label) throw new Error('服务尚未更新，请重启工作台后刷新。');
+  const academic=platform==='academic';
+  const courses=state.overview.offerings;
+  const course=courses.find(c=>c.id===courseId)||courses[0];
+  if(!academic&&!course) return showDialog(label,empty('请先导入教学任务或课表，建立课程与教学班后再导出学习通资料。'));
+  const content=`<input type="hidden" name="platform" value="${platform}"><input type="hidden" name="operation" value="${operation}">`+
+    (academic?field('term','学年学期（留空使用教务当前学期）',state.term,'maxlength="100" placeholder="2026-2027学年第一学期"'):
+    `<label class="label"><span>本地课程与学期</span><select id="platform-export-course">${courses.map(c=>option(c.id,c.term+' · '+c.name,course.id)).join('')}</select></label>`+
+    `<input type="hidden" name="term" value="${safe(course.term)}">`+field('course','学习通课程名称（请与平台核对）',course.name,'required maxlength="200"')+
+    `<fieldset class="field-stack"><legend>导出教学班</legend>${course.sections.map(s=>`<label><input type="checkbox" name="sections" value="${s.id}" checked> ${safe(s.name)} · ${safe(s.code)}</label>`).join('')}</fieldset>`+
+    `<label><input type="checkbox" name="confirmed" required> 已核对学习通课程及班号与所选教学班对应</label>`)+
+    '<p class="subtle">此操作只读取和导出资料。任务运行时请保持平台浏览器开启。文件保存后先校验，仍由你在相应导入入口确认保存。</p>';
+  showDialog(label,form('platform-export',content,'开始导出'));
 }
 function coursesPage(){
   const courses=termOfferings();
@@ -1118,8 +1141,10 @@ async function handleButton(button){
   }
   switch(action){
     case 'platform-run':
-      await api('platform-task',{platform:button.dataset.platform,action:button.dataset.operation});
+      await api('platform-task',{platform:button.dataset.platform,action:button.dataset.operation,task:Number(button.dataset.taskId)||null});
       await loadPlatforms();return;
+    case 'platform-export': return platformExportDialog(button.dataset.platform,button.dataset.operation);
+    case 'platform-file': return downloadArtifact(`/api/platform-downloads/${number}`,'平台原始文件');
     case 'platform-cancel':
       await api('platform-cancel',{task:number});await loadPlatforms();return;
     case 'platform-downloads': return api('platform-downloads',{platform:button.dataset.platform});
@@ -1337,6 +1362,9 @@ async function submitForm(target, submitter){
   const optionalId=name=>Number(value(name))||null;
   let result,status;
   switch(type){
+    case 'platform-export':
+      await api('platform-task',{platform:value('platform'),action:value('operation'),term:value('term'),course:value('course'),sections:values.getAll('sections').map(Number)});
+      dialog.close();await loadPlatforms();return message('导出任务已开始，请查看进度和下载结果');
     case 'platform-settings':
       await api(type,{platform:value('platform'),entry_url:value('entry_url'),account_label:value('account_label')});
       dialog.close();await loadPlatforms();return message('平台连接设置已保存');
@@ -1664,7 +1692,10 @@ document.addEventListener('change',async event=>{
     'grade-course':state.offering,'grade-section':state.gradeSection}[action];
   if(oldValue!==undefined && !leaveDraft()){target.value=oldValue;return;}
   try{
-    if(action==='project-offering'){
+    if(action==='platform-export-course'){
+      const current=target.closest('form');
+      platformExportDialog(current.elements.platform.value,current.elements.operation.value,+target.value);
+    }else if(action==='project-offering'){
       projectAddDialog(+target.value);
     }else if(action==='project-section'){
       projectSectionFields();

@@ -8,6 +8,7 @@ import threading
 
 from .adapters import PLATFORMS, clean_url
 from .browser_manager import BrowserManager
+from .tasks import EXPORTS, options_for, execute, NeedsLogin, JobCancelled
 from ..workspace import packed
 
 SERVICES = {}
@@ -17,7 +18,7 @@ BUSY = ('queued', 'running')
 STATUS_LABELS = {'disconnected': '未连接', 'awaiting_login': '待教师登录或验证',
                  'teacher_confirmed': '教师已确认登录', 'unreachable': '访问受阻'}
 TASK_LABELS = {'queued': '等待执行', 'running': '执行中', 'awaiting_user': '等待教师操作',
-               'completed': '已完成', 'failed': '失败', 'cancelled': '已取消'}
+               'completed': '已完成', 'completed_with_errors': '部分完成，需核对', 'failed': '失败', 'cancelled': '已取消'}
 
 
 class SyncService:
@@ -37,10 +38,10 @@ class SyncService:
                 self.update(db, task, 'failed', '工作台已重启，请连接平台后重试。')
 
     @staticmethod
-    def update(db, task, status, message, snapshot=None):
-        db.execute('''UPDATE sync_tasks SET status=?,message=?,progress=?,snapshot=COALESCE(?,snapshot),
+    def update(db, task, status, message, snapshot=None, progress=None):
+        db.execute('''UPDATE sync_tasks SET status=?,message=?,progress=COALESCE(?,progress),snapshot=COALESCE(?,snapshot),
             updated_at=CURRENT_TIMESTAMP WHERE id=?''',
-                   (status, message, 100 if status == 'completed' else 0,
+                   (status, message, 100 if status in ('completed','completed_with_errors') else progress,
                     packed(snapshot) if snapshot is not None else None, task))
         db.execute('INSERT INTO sync_task_logs(task_id,message) VALUES(?,?)', (task, message))
 
@@ -57,7 +58,9 @@ class SyncService:
                 task['statusLabel'] = TASK_LABELS[task['status']]
                 task['logs'] = [dict(row) for row in db.execute(
                     'SELECT message,created_at FROM sync_task_logs WHERE task_id=? ORDER BY id', (task['id'],))]
-        return {'connections': connections, 'tasks': tasks, 'stage': 'A'}
+            downloads = [dict(row) for row in db.execute('''SELECT d.*,l.task_id FROM platform_downloads d
+                LEFT JOIN platform_task_downloads l ON l.download_id=d.id ORDER BY d.id DESC LIMIT 60''')]
+        return {'connections': connections, 'tasks': tasks, 'downloads': downloads, 'exports': EXPORTS, 'stage': 'collection'}
 
     def settings(self, data):
         platform = data['platform']
@@ -76,20 +79,33 @@ class SyncService:
 
     def submit(self, data):
         platform, action = data['platform'], data['action']
-        if platform not in PLATFORMS or action not in ACTIONS:
-            raise ValueError('阶段 A 支持连接、页面调研、人工登录确认和断开连接。')
+        if platform not in PLATFORMS or action not in ACTIONS | set(EXPORTS.get(platform, {})):
+            raise ValueError('此平台不支持所选操作。')
         with self.guard:
             with self.ws.connect() as db:
                 db.execute('BEGIN IMMEDIATE')
                 if db.execute("SELECT 1 FROM sync_tasks WHERE platform=? AND status IN ('queued','running')", (platform,)).fetchone():
                     raise ValueError('该平台已有操作在执行，请稍候。')
-                task = db.execute('INSERT INTO sync_tasks(platform,action,status) VALUES(?,?,?) RETURNING id',
-                                  (platform, action, 'queued')).fetchone()[0]
+                retry = data.get('task')
+                if retry:
+                    row = db.execute('SELECT * FROM sync_tasks WHERE id=?', (retry,)).fetchone()
+                    if not row or row['platform']!=platform or row['action']!=action or row['status'] not in ('failed','cancelled','awaiting_user','completed_with_errors'):
+                        raise ValueError('此任务无法继续，请重新发起导出。')
+                    saved = db.execute('SELECT payload FROM sync_task_options WHERE task_id=?', (retry,)).fetchone()
+                    options = json.loads(saved[0]) if saved else {}
+                    task = row['id']
+                    db.execute("UPDATE sync_tasks SET status='queued',progress=0 WHERE id=?", (task,))
+                else:
+                    # Read and validate local metadata before creating any browser operation.
+                    options = options_for(self.ws,platform,action,data) if action in EXPORTS.get(platform,{}) else {}
+                    task = db.execute('INSERT INTO sync_tasks(platform,action,status) VALUES(?,?,?) RETURNING id',
+                                      (platform, action, 'queued')).fetchone()[0]
+                    db.execute('INSERT INTO sync_task_options VALUES(?,?)', (task,packed(options)))
                 db.execute('INSERT INTO sync_task_logs(task_id,message) VALUES(?,?)', (task, '操作已排队。'))
             if self.thread is None or not self.thread.is_alive():
                 self.thread = threading.Thread(target=self.run, daemon=True, name='platform-browser')
                 self.thread.start()
-            self.commands.put((task, platform, action))
+            self.commands.put((task, platform, action, options))
         return {'task': task}
 
     def cancel(self, task):
@@ -111,8 +127,8 @@ class SyncService:
                                (task['id'], '下载失败，请在浏览器检查下载状态后重试。'))
             return
         with self.ws.connect() as db:
-            db.execute('INSERT INTO platform_downloads(platform,relative_path,original_name,checksum) VALUES(?,?,?,?)',
-                       (platform, path, name, checksum))
+            return db.execute('INSERT INTO platform_downloads(platform,relative_path,original_name,checksum) VALUES(?,?,?,?) RETURNING id',
+                              (platform, path, name, checksum)).fetchone()[0]
 
     def run(self):
         manager = BrowserManager(self.ws.directory, self.download)
@@ -124,7 +140,7 @@ class SyncService:
                 except queue.Empty:
                     manager.pump()
                     continue
-                task, platform, action = command
+                task, platform, action, options = command
                 with self.ws.connect() as db:
                     row = db.execute('SELECT status FROM sync_tasks WHERE id=?', (task,)).fetchone()
                     if row['status'] == 'cancelled':
@@ -132,7 +148,25 @@ class SyncService:
                     self.update(db, task, 'running', '正在执行平台浏览器操作。')
                     url = db.execute('SELECT entry_url FROM platform_connections WHERE platform=?', (platform,)).fetchone()[0]
                 try:
-                    if action == 'disconnect':
+                    if action in EXPORTS.get(platform, {}):
+                        def cancelled():
+                            with self.ws.connect() as db:
+                                return db.execute('SELECT status FROM sync_tasks WHERE id=?',(task,)).fetchone()[0]=='cancelled'
+                        def emit(message, progress=None, snapshot=None, download=None):
+                            with self.ws.connect() as db:
+                                if download:
+                                    db.execute('INSERT OR IGNORE INTO platform_task_downloads VALUES(?,?)',(task,download))
+                                if not db.execute('SELECT status FROM sync_tasks WHERE id=?',(task,)).fetchone()[0]=='cancelled':
+                                    self.update(db,task,'running',message,snapshot,progress)
+                        result = execute(self.ws,manager,platform,action,options,url,emit,cancelled)
+                        success = sum(i['status']=='completed' for i in result['items'])
+                        pending = len(result['items'])-success
+                        connection = 'teacher_confirmed'
+                        status = 'completed_with_errors' if pending else 'completed'
+                        if not success and not any(i.get('download') for i in result['items']):
+                            status = 'failed'
+                        message = f'已完成 {success} 项，需核对或重试 {pending} 项。原始文件已保存，未自动修改本地名单和成绩。'
+                    elif action == 'disconnect':
                         manager.disconnect(platform)
                         result, connection, status = {}, 'disconnected', 'completed'
                         message = '浏览器已关闭，本地会话可在下次连接时复用。'
@@ -160,7 +194,14 @@ class SyncService:
                             updated_at=CURRENT_TIMESTAMP WHERE platform=?''', (connection, platform))
                         if action == 'confirm-login' and confirmed:
                             db.execute("""UPDATE sync_tasks SET status='completed',progress=100,message='教师已完成登录确认。'
-                                WHERE platform=? AND status='awaiting_user'""", (platform,))
+                                WHERE platform=? AND status='awaiting_user' AND action IN ('connect','relogin','confirm-login')""", (platform,))
+                except NeedsLogin:
+                    with self.ws.connect() as db:
+                        if db.execute('SELECT status FROM sync_tasks WHERE id=?',(task,)).fetchone()[0]!='cancelled':
+                            self.update(db,task,'awaiting_user','请在平台浏览器完成登录或验证，点击「我已完成登录」后，再点击此任务的「继续」。')
+                            db.execute("UPDATE platform_connections SET status='awaiting_login' WHERE platform=?",(platform,))
+                except JobCancelled:
+                    pass
                 except Exception as error:
                     # Do not store Playwright exception strings: they can contain credentials or signed URLs.
                     if isinstance(error, (ImportError, ModuleNotFoundError)):

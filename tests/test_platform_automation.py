@@ -107,3 +107,66 @@ class PlatformAutomationTests(unittest.TestCase):
             frames = [Frame()]
         result = describe_page(Page())
         self.assertEqual(result['frames'][0]['url'], 'https://example.test/course')
+
+    def test_export_options_scope_retry_and_persist_without_touching_scores(self):
+        from archive_app.automation.tasks import options_for
+        with self.ws.connect() as db:
+            db.executescript("""
+              INSERT INTO terms VALUES(1,'测试学期');
+              INSERT INTO courses VALUES(1,'TEST','测试课程');
+              INSERT INTO offerings(id,term_id,course_id) VALUES(1,1,1);
+              INSERT INTO sections(id,offering_id,code,name) VALUES(1,1,'TEST-01','一班');
+            """)
+        class Idle:
+            def is_alive(self): return True
+        self.service.thread = Idle()
+        payload={'platform':'chaoxing','action':'export-students','term':'测试学期',
+                 'course':'平台上的课程','sections':[1]}
+        result=self.service.submit(payload)
+        command=self.service.commands.get_nowait()
+        self.assertEqual(command[3]['sections'][0]['code'],'TEST-01')
+        with self.ws.connect() as db:
+            self.service.update(db,result['task'],'awaiting_user','等待教师登录')
+        resumed=self.service.submit({'platform':'chaoxing','action':'export-students','task':result['task']})
+        self.assertEqual(resumed['task'],result['task'])
+        self.assertEqual(self.service.commands.get_nowait()[3],command[3])
+        with self.assertRaises(ValueError):
+            options_for(self.ws,'chaoxing','export-students',{**payload,'sections':[99]})
+        with self.assertRaises(ValueError):
+            options_for(self.ws,'chaoxing','export-students',{**payload,'term':'错误学期'})
+        with self.assertRaises(ValueError):
+            options_for(self.ws,'academic','export-students',payload)
+        with self.ws.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM scores').fetchone()[0],0)
+
+    def test_export_validation_checks_identities_and_attendance_events(self):
+        from archive_app.automation.tasks import validate_file
+        path=self.root/'名单.csv'
+        path.write_text('学号,姓名\n0001,测试甲\n0002,测试乙\n')
+        checked=validate_file(path,'export-students',roster={'0001','0003'})
+        self.assertTrue(checked['needs_review'])
+        note=checked['message']
+        self.assertIn('新增 1 人',note)
+        self.assertIn('未出现 1 人',note)
+        path.write_text('学号,姓名\n0001,测试甲\n0001,测试甲\n')
+        with self.assertRaises(ValueError): validate_file(path,'export-students')
+        path.write_text('学号,姓名,位置签到(2026/10/26),位置签到(2026/10/26)\n0001,测试甲,已签到,病假\n')
+        checked=validate_file(path,'export-attendance',roster={'0001'})
+        self.assertFalse(checked['needs_review'])
+        note=checked['message']
+        self.assertIn('签到活动 2 次',note)
+
+    def test_download_ledger_association_and_snapshot_are_durable(self):
+        class Idle:
+            def is_alive(self): return True
+        self.service.thread=Idle()
+        task=self.service.submit({'platform':'academic','action':'export-schedule','term':'测试学期'})['task']
+        identifier=self.service.download('academic','平台下载/academic/unique.xls','教学任务.xls','test-checksum')
+        with self.ws.connect() as db:
+            db.execute('INSERT INTO platform_task_downloads VALUES(?,?)',(task,identifier))
+            self.service.update(db,task,'completed_with_errors','需要核对',{'items':[{'download':identifier}]})
+        result=self.service.overview()
+        self.assertEqual(result['downloads'][0]['task_id'],task)
+        self.assertEqual(result['tasks'][0]['statusLabel'],'部分完成，需核对')
+        self.assertEqual(result['tasks'][0]['progress'],100)
+        self.assertIn('export-attendance',result['exports']['chaoxing'])

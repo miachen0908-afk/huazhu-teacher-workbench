@@ -463,6 +463,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(ws.overview())
             if url.path == '/api/platforms':
                 return self.respond(platform_service(ws).overview())
+            platform_file = re.fullmatch(r'/api/platform-downloads/(\d+)', url.path)
+            if platform_file:
+                with ws.connect() as db:
+                    row = db.execute('SELECT relative_path,original_name FROM platform_downloads WHERE id=?',
+                                     (int(platform_file[1]),)).fetchone()
+                if row is None:
+                    raise ValueError('找不到该平台下载文件。')
+                path = (ws.directory / row['relative_path']).resolve()
+                if not path.is_relative_to((ws.directory / '平台下载').resolve()):
+                    raise ValueError('平台文件位置无效。')
+                return self.send_file(path, download=row['original_name'])
             material = re.fullmatch(r'/api/materials/(\d+)/(\d{2})(?:/(file(?:/(?:document|pages/\d+))?))?', url.path)
             if material:
                 project, number, kind = int(material[1]), material[2], material[3]

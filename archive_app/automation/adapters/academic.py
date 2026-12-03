@@ -2,6 +2,26 @@
 from urllib.parse import urljoin
 
 REPORT_PATH = '/wjstgdfw/jxap.jxapb.html'
+TASK_PATH = '/wjstgdfw/jxrw.cdkc.html'
+
+
+def export_teaching_tasks(page, entry_url, term, timeout=30000):
+    """Teacher's teaching-task report, inspected in the authenticated session."""
+    page.goto(urljoin(entry_url, TASK_PATH), wait_until='domcontentloaded', timeout=timeout)
+    page.locator('#btnQry').wait_for(timeout=timeout)
+    if term:
+        for selector in ('#sel_xnxq', '#sel_xnxqh'):
+            select = page.locator(selector)
+            select.select_option(label=term, timeout=timeout)
+    else:
+        term = page.locator('#sel_xnxq option:checked').inner_text().strip()
+        page.locator('#sel_xnxqh').select_option(label=term)
+    page.locator('#btnQry').click()
+    report = page.frame_locator('iframe[name="frmReport"]')
+    report.get_by_text(term, exact=True).wait_for(timeout=timeout)
+    with page.expect_download(timeout=timeout) as captured:
+        page.locator('#btnOut').click()
+    return captured.value, term
 
 
 def export_schedule(page, entry_url, term, timeout=20000):

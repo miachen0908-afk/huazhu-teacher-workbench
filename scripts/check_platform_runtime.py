@@ -7,8 +7,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from archive_app.automation.browser_manager import BrowserManager
-from archive_app.automation.adapters.chaoxing import course_workspace, open_assignments, assignment_entries, export_assignment
-from archive_app.automation.adapters.academic import export_schedule
+from archive_app.automation.adapters.chaoxing import course_workspace, open_assignments, assignment_entries, export_assignment, export_students, export_attendance
+from archive_app.automation.adapters.academic import export_schedule, export_teaching_tasks
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -22,10 +22,26 @@ class Fixture(BaseHTTPRequestHandler):
         pages = {
             '/space-fixture': '<iframe id="frame_content" name="frame_content" src="/courses"></iframe>',
             '/courses': '<a href="javascript:void(0)" onclick="setTimeout(()=>window.open(\'/workspace\'),1700)">Test course</a>',
-            '/workspace': '<a onclick="document.getElementById(\'frame_content-zy\').src=\'/mooc2-ans/work/list\'">作业</a><iframe id="frame_content-zy" name="frame_content-zy" src="/mooc2-ans/work/list"></iframe>',
+            '/workspace': """<script>
+                function tab(id,path){
+                  for(const f of document.querySelectorAll('iframe')) f.style.display=f.id===id?'block':'none';
+                  const f=document.getElementById(id);if(f.getAttribute('src')==='about:blank')f.src=path;
+                }</script>
+                <a onclick="tab('frame_content-zy','/mooc2-ans/work/list')">作业</a>
+                <a onclick="tab('frame_content-gl','/roster')">管理</a>
+                <a onclick="tab('frame_content-hd','/activity')">班级活动</a>
+                <iframe id="frame_content-zy" name="frame_content-zy" src="/mooc2-ans/work/list"></iframe>
+                <iframe id="frame_content-gl" style="display:none" src="about:blank"></iframe>
+                <iframe id="frame_content-hd" style="display:none" src="about:blank"></iframe>""",
             '/mooc2-ans/work/list': '<ul><li>Task One<br>TEST-01<br><a href="/mooc2-ans/work/mark?work=one">批阅</a></li><li>Task Two<br>TEST-01<br><a href="/mooc2-ans/work/mark?work=two">批阅</a></li></ul>',
-            '/mooc2-ans/work/mark': '<a href="/mooc2-ans/work/list">返回</a><a href="/download" download>导出成绩</a>',
-            '/wjstgdfw/jxap.jxapb.html': '<select><option value="term">Test term</option></select><button id="btnQry">检索</button><button id="btnExcel" onclick="window.location.href=\'/download\'">导出Excel</button>'
+            '/mooc2-ans/work/mark': '<a href="/mooc2-ans/work/list">返回</a><a onclick="window.open(\'/download\',\'_blank\')">导出成绩</a>',
+            '/wjstgdfw/jxap.jxapb.html': '<select><option value="term">Test term</option></select><button id="btnQry">检索</button><button id="btnExcel" onclick="window.location.href=\'/download\'">导出Excel</button>',
+            '/wjstgdfw/jxrw.cdkc.html': '<select id="sel_xnxq"><option>Test term</option></select><select id="sel_xnxqh"><option>Test term</option></select><button id="btnQry">检索</button><button id="btnOut" onclick="location.href=\'/download\'">导出Excel</button><iframe name="frmReport" src="/task-report"></iframe>',
+            '/task-report': 'Test term',
+            '/roster': '<a id="clazzManageIteam">班级管理</a><div id="clazzSort"><p class="clazzName" onclick="document.querySelector(\'#className span\').innerText=this.innerText">TEST-01</p></div><div id="className"><span class="nameLong_font">TEST-01</span></div><div id="changeclazzpop" hidden>TEST-01</div><a href="/download" download>导出学生名单</a>',
+            '/activity': '<a href="/activity-class">TEST-01</a>',
+            '/activity-class': '<a href="/attendance-stat">签到统计</a>',
+            '/attendance-stat': '<a href="/download" download>导出签到详情</a>'
         }
         if parsed_path in pages:
             payload = ('<html><meta charset="utf-8"><body>' + pages[parsed_path] + '</body></html>').encode()
@@ -99,10 +115,15 @@ def main():
             assert len(entries) == 2
             for entry in entries:
                 export_assignment(workspace, entry)
+            export_students(workspace,'TEST-01')
+            export_assignment(workspace,entries[0])  # Reactivate the hidden assignment iframe.
+            export_attendance(workspace,'TEST-01')
             academic = manager.contexts['academic'].new_page()
             export_schedule(academic, url, 'Test term')
+            _,term=export_teaching_tasks(academic,url,'Test term')
+            assert term=='Test term'
             assert Fixture.posts == 0
-            print('PASS browser launch, read-only inspection, encrypted session reuse, asynchronous course popup, two assignment exports, schedule export, zero form submissions')
+            print('PASS browser launch, encrypted session reuse, asynchronous popup, two assignment exports, roster export without frame name, attendance UI discovery, schedule/task exports, zero form submissions')
         finally:
             manager.close()
             server.shutdown()

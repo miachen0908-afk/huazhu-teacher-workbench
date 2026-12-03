@@ -13,6 +13,18 @@ PLATFORMS = {
 }
 
 
+class PlatformVerificationRequired(Exception):
+    pass
+
+
+class PlatformNetworkBlocked(Exception):
+    pass
+
+
+class PlatformNavigationRequired(Exception):
+    pass
+
+
 def clean_url(value):
     parsed = urlsplit(value)
     if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password:
@@ -38,9 +50,9 @@ def describe_page(page):
             buttons: Array.from(document.querySelectorAll('button,input[type=button],input[type=submit]'))
                 .map(e=>(e.tagName==='INPUT'?e.value:e.textContent).trim())
                 .filter(t=>/登录|登入|下载|导出|暂存|保存|提交|验证码/.test(t)).slice(0,40),
-            loginRequired: document.querySelectorAll('input[type=password]').length>0,
+            loginRequired: Array.from(document.querySelectorAll('input[type=password]')).some(e=>e.getClientRects().length>0),
             verificationPresent: Array.from(document.querySelectorAll('input,img'))
-                .some(e=>/captcha|verifycode|randnumber|验证码/i.test(
+                .some(e=>e.getClientRects().length>0 && /captcha|verifycode|randnumber|验证码/i.test(
                     [e.name,e.id,e.getAttribute('alt')||'',e.getAttribute('placeholder')||''].join(' ')))
         })""")
         frames.append({'url': clean_url(address), **structure})
