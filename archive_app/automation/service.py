@@ -1,0 +1,242 @@
+import queue
+import json
+import os
+from urllib.request import Request, urlopen
+from urllib.error import URLError, HTTPError
+import re
+import threading
+
+from .adapters import PLATFORMS, clean_url
+from .browser_manager import BrowserManager
+from ..workspace import packed
+
+SERVICES = {}
+SERVICES_LOCK = threading.Lock()
+ACTIONS = {'connect', 'relogin', 'inspect', 'confirm-login', 'disconnect'}
+BUSY = ('queued', 'running')
+STATUS_LABELS = {'disconnected': '未连接', 'awaiting_login': '待教师登录或验证',
+                 'teacher_confirmed': '教师已确认登录', 'unreachable': '访问受阻'}
+TASK_LABELS = {'queued': '等待执行', 'running': '执行中', 'awaiting_user': '等待教师操作',
+               'completed': '已完成', 'failed': '失败', 'cancelled': '已取消'}
+
+
+class SyncService:
+    def __init__(self, ws):
+        self.ws = ws
+        self.commands = queue.Queue()
+        self.manager = None
+        self.thread = None
+        self.guard = threading.Lock()
+        with ws.connect() as db:
+            for key, platform in PLATFORMS.items():
+                db.execute('INSERT OR IGNORE INTO platform_connections(platform,entry_url) VALUES(?,?)',
+                           (key, platform['entry_url']))
+            db.execute("UPDATE platform_connections SET status='disconnected'")
+            interrupted = [row['id'] for row in db.execute("SELECT id FROM sync_tasks WHERE status IN ('queued','running')")]
+            for task in interrupted:
+                self.update(db, task, 'failed', '工作台已重启，请连接平台后重试。')
+
+    @staticmethod
+    def update(db, task, status, message, snapshot=None):
+        db.execute('''UPDATE sync_tasks SET status=?,message=?,progress=?,snapshot=COALESCE(?,snapshot),
+            updated_at=CURRENT_TIMESTAMP WHERE id=?''',
+                   (status, message, 100 if status == 'completed' else 0,
+                    packed(snapshot) if snapshot is not None else None, task))
+        db.execute('INSERT INTO sync_task_logs(task_id,message) VALUES(?,?)', (task, message))
+
+    def overview(self):
+        with self.ws.connect() as db:
+            connections = [dict(row) for row in db.execute('SELECT * FROM platform_connections ORDER BY platform')]
+            tasks = [dict(row) for row in db.execute('SELECT * FROM sync_tasks ORDER BY id DESC LIMIT 30')]
+            for connection in connections:
+                connection['name'] = PLATFORMS[connection['platform']]['name']
+                connection['statusLabel'] = STATUS_LABELS[connection['status']]
+                connection['downloads'] = db.execute('SELECT count(*) FROM platform_downloads WHERE platform=?',
+                                                      (connection['platform'],)).fetchone()[0]
+            for task in tasks:
+                task['statusLabel'] = TASK_LABELS[task['status']]
+                task['logs'] = [dict(row) for row in db.execute(
+                    'SELECT message,created_at FROM sync_task_logs WHERE task_id=? ORDER BY id', (task['id'],))]
+        return {'connections': connections, 'tasks': tasks, 'stage': 'A'}
+
+    def settings(self, data):
+        platform = data['platform']
+        if platform not in PLATFORMS:
+            raise ValueError('平台不存在。')
+        url = clean_url(data['entry_url'])
+        label = str(data.get('account_label', '')).strip()
+        if len(url) > 1000 or len(label) > 80:
+            raise ValueError('地址或账号备注过长。')
+        with self.ws.connect() as db:
+            if db.execute("SELECT 1 FROM sync_tasks WHERE platform=? AND status IN ('queued','running')", (platform,)).fetchone():
+                raise ValueError('请等待当前操作完成后修改连接设置。')
+            db.execute('''UPDATE platform_connections SET entry_url=?,account_label=?,status='disconnected',
+                updated_at=CURRENT_TIMESTAMP WHERE platform=?''', (url, label, platform))
+        return self.overview()
+
+    def submit(self, data):
+        platform, action = data['platform'], data['action']
+        if platform not in PLATFORMS or action not in ACTIONS:
+            raise ValueError('阶段 A 支持连接、页面调研、人工登录确认和断开连接。')
+        with self.guard:
+            with self.ws.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                if db.execute("SELECT 1 FROM sync_tasks WHERE platform=? AND status IN ('queued','running')", (platform,)).fetchone():
+                    raise ValueError('该平台已有操作在执行，请稍候。')
+                task = db.execute('INSERT INTO sync_tasks(platform,action,status) VALUES(?,?,?) RETURNING id',
+                                  (platform, action, 'queued')).fetchone()[0]
+                db.execute('INSERT INTO sync_task_logs(task_id,message) VALUES(?,?)', (task, '操作已排队。'))
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self.run, daemon=True, name='platform-browser')
+                self.thread.start()
+            self.commands.put((task, platform, action))
+        return {'task': task}
+
+    def cancel(self, task):
+        with self.ws.connect() as db:
+            row = db.execute('SELECT status FROM sync_tasks WHERE id=?', (task,)).fetchone()
+            if row is None:
+                raise ValueError('任务不存在。')
+            if row['status'] in ('queued', 'running', 'awaiting_user'):
+                self.update(db, task, 'cancelled', '教师已取消操作。浏览器可通过断开连接关闭。')
+        return self.overview()
+
+    def download(self, platform, path, name, checksum):
+        if not path:
+            # Generic error text avoids persisting signed URLs from browser exceptions.
+            with self.ws.connect() as db:
+                task = db.execute('SELECT id FROM sync_tasks WHERE platform=? ORDER BY id DESC LIMIT 1', (platform,)).fetchone()
+                if task:
+                    db.execute('INSERT INTO sync_task_logs(task_id,message) VALUES(?,?)',
+                               (task['id'], '下载失败，请在浏览器检查下载状态后重试。'))
+            return
+        with self.ws.connect() as db:
+            db.execute('INSERT INTO platform_downloads(platform,relative_path,original_name,checksum) VALUES(?,?,?,?)',
+                       (platform, path, name, checksum))
+
+    def run(self):
+        manager = BrowserManager(self.ws.directory, self.download)
+        self.manager = manager
+        try:
+            while True:
+                try:
+                    command = self.commands.get(timeout=.2)
+                except queue.Empty:
+                    manager.pump()
+                    continue
+                task, platform, action = command
+                with self.ws.connect() as db:
+                    row = db.execute('SELECT status FROM sync_tasks WHERE id=?', (task,)).fetchone()
+                    if row['status'] == 'cancelled':
+                        continue
+                    self.update(db, task, 'running', '正在执行平台浏览器操作。')
+                    url = db.execute('SELECT entry_url FROM platform_connections WHERE platform=?', (platform,)).fetchone()[0]
+                try:
+                    if action == 'disconnect':
+                        manager.disconnect(platform)
+                        result, connection, status = {}, 'disconnected', 'completed'
+                        message = '浏览器已关闭，本地会话可在下次连接时复用。'
+                    else:
+                        if action == 'connect':
+                            result = manager.connect(platform, url)
+                        elif action == 'relogin':
+                            result = manager.relogin(platform, url)
+                        else:
+                            result = manager.inspect(platform)
+                        confirmed = action == 'confirm-login' and not result['loginRequired'] and not result['verificationPresent']
+                        with self.ws.connect() as db:
+                            prior = db.execute('SELECT status FROM platform_connections WHERE platform=?', (platform,)).fetchone()[0]
+                        retained = prior == 'teacher_confirmed' and not result['loginRequired'] and not result['verificationPresent']
+                        connection = 'teacher_confirmed' if confirmed or retained else 'awaiting_login'
+                        status = 'completed' if confirmed or action == 'inspect' else 'awaiting_user'
+                        message = ('已记录教师登录确认及当前页面结构。' if confirmed else
+                                   '已读取当前页面结构。请由教师完成登录、验证码或页面导航后再次调研。')
+                    with self.ws.connect() as db:
+                        cancelled = db.execute('SELECT status FROM sync_tasks WHERE id=?', (task,)).fetchone()[0] == 'cancelled'
+                        if cancelled:
+                            continue
+                        self.update(db, task, status, message, result)
+                        db.execute('''UPDATE platform_connections SET status=?,last_inspected=CURRENT_TIMESTAMP,
+                            updated_at=CURRENT_TIMESTAMP WHERE platform=?''', (connection, platform))
+                        if action == 'confirm-login' and confirmed:
+                            db.execute("""UPDATE sync_tasks SET status='completed',progress=100,message='教师已完成登录确认。'
+                                WHERE platform=? AND status='awaiting_user'""", (platform,))
+                except Exception as error:
+                    # Do not store Playwright exception strings: they can contain credentials or signed URLs.
+                    if isinstance(error, (ImportError, ModuleNotFoundError)):
+                        message = '缺少 Playwright，请使用项目虚拟环境安装 requirements.txt 后重启工作台。'
+                    elif 'Executable doesn' in str(error):
+                        message = '缺少自动化浏览器，请运行 python -m playwright install chromium。'
+                    elif type(error).__name__ == 'TimeoutError':
+                        message = '页面加载超时，请检查校园网、代理设置或平台入口后重试。'
+                    elif 'CERT' in str(error):
+                        message = '平台证书验证失败，请在浏览器检查网络或联系平台管理员。'
+                    else:
+                        message = '浏览器连接或页面读取失败。请检查平台地址、网络及浏览器窗口后重试。'
+                    with self.ws.connect() as db:
+                        if db.execute('SELECT status FROM sync_tasks WHERE id=?', (task,)).fetchone()[0] != 'cancelled':
+                            code = re.search(r'net::ERR_[A-Z_]+', str(error))
+                            self.update(db, task, 'failed', message, {'errorType': type(error).__name__,
+                                'networkError': code[0] if code else ''})
+                            db.execute("UPDATE platform_connections SET status='unreachable' WHERE platform=?", (platform,))
+                finally:
+                    manager.pump()
+        finally:
+            manager.close()
+
+
+class RemoteService:
+    """Share one browser owner when several local workbench ports use one workspace."""
+
+    def __init__(self, port):
+        self.base = f'http://127.0.0.1:{port}'
+
+    def request(self, route, data=None):
+        request = Request(self.base + route, data=packed(data).encode() if data is not None else None,
+                          headers={'Content-Type': 'application/json', 'Origin': self.base})
+        try:
+            with urlopen(request, timeout=10) as response:
+                return json.load(response)
+        except HTTPError as error:
+            raise ValueError(json.load(error).get('error', '平台操作失败。')) from None
+        except (URLError, OSError):
+            raise ValueError('平台浏览器服务暂不可用，请稍后重试。') from None
+
+    def overview(self):
+        return self.request('/api/platforms')
+
+    def settings(self, data):
+        return self.request('/api/actions/platform-settings', data)
+
+    def submit(self, data):
+        return self.request('/api/actions/platform-task', data)
+
+    def cancel(self, task):
+        return self.request('/api/actions/platform-cancel', {'task': task})
+
+
+def process_alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def service(ws):
+    key = str(ws.directory)
+    with SERVICES_LOCK:
+        port = getattr(ws, 'automation_port', 0)
+        if port:
+            with ws.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                owner = db.execute('SELECT pid,port FROM platform_runtime WHERE id=1').fetchone()
+                if owner and owner['pid'] != os.getpid() and process_alive(owner['pid']):
+                    return RemoteService(owner['port'])
+                db.execute('INSERT INTO platform_runtime VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET pid=excluded.pid,port=excluded.port',
+                           (os.getpid(), port))
+        if key not in SERVICES:
+            SERVICES[key] = SyncService(ws)
+        return SERVICES[key]

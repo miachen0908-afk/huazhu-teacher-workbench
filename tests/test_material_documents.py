@@ -1,0 +1,125 @@
+import base64
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from archive_app import material_documents as forms
+from archive_app.workspace import Workspace
+from archive_app.server import application_action
+
+
+class MaterialDocumentsTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.ws = Workspace(Path(temp.name))
+        with self.ws.connect() as db:
+            db.executescript("""
+                INSERT INTO terms VALUES(1,'2026-2027学年第一学期');
+                INSERT INTO courses VALUES(1,'C-001','影视照明');
+                INSERT INTO offerings(id,term_id,course_id,teacher,department) VALUES(1,1,1,'测试教师','大湾区电影学院');
+                INSERT INTO sections(id,offering_id,code,name,expected)
+                    VALUES(1,1,'TEST-01','戏剧影视导演2401班',2),(2,1,'TEST-02','教学班乙',1);
+            """)
+            self.a = self.ws.create_project(db, 1)['id']
+            self.b = self.ws.create_project(db, 2)['id']
+
+    def read(self, number='01', project=None):
+        return forms.read_form(self.ws, project or self.a, number)
+
+    def test_native_templates_and_scopes_preserve_blank_review_and_shared_forms(self):
+        for number, template in forms.MANIFEST.items():
+            original = forms.TEMPLATES / template['file']
+            a = forms.current_file(self.ws, self.a, number)
+            b = forms.current_file(self.ws, self.b, number)
+            if number in ('02','03','07'):
+                self.assertEqual(a.read_bytes(), original.read_bytes())
+                self.assertEqual(b.read_bytes(), original.read_bytes())
+            if number in ('02','03'):
+                self.assertEqual(a, b)
+            else:
+                self.assertNotEqual(a, b)
+            record = self.read(number)
+            self.assertEqual((record['fields'], record['values'], record['suggestions']), ([], {}, {}))
+            self.assertEqual(record['status'], '待准备')
+        self.assertEqual(forms.current_file(self.ws, self.a, '01').suffix, '.doc')
+        self.assertEqual(forms.prepare(self.ws, self.a)['prepared'], 0)
+
+    def test_browser_field_writes_are_rejected_and_status_can_be_confirmed(self):
+        record = self.read()
+        old = forms.current_file(self.ws, self.a, '01').read_bytes()
+        with self.assertRaisesRegex(ValueError, 'Office/WPS'):
+            forms.save_file(self.ws, self.a, '01', record['fingerprint'], {'course_code': '不允许新增'})
+        self.assertEqual(forms.current_file(self.ws, self.a, '01').read_bytes(), old)
+        done = forms.save_file(self.ws, self.a, '01', record['fingerprint'], complete=True)
+        self.assertEqual(done['status'], '已完成')
+        forms.prepare(self.ws, self.a)
+        self.assertEqual(self.read()['status'], '已完成')
+        forms.current_file(self.ws, self.a, '01').unlink()
+        self.assertTrue(self.read()['missing'])
+        self.assertEqual(forms.prepare(self.ws, self.a)['prepared'], 0)
+
+    def test_external_change_is_preserved_and_can_be_opened_natively(self):
+        record = self.read()
+        path = forms.current_file(self.ws, self.a, '01')
+        payload = path.read_bytes() + b'changed externally'
+        path.write_bytes(payload)
+        self.assertTrue(self.read()['externalChanged'])
+        with self.assertRaisesRegex(ValueError, '重新加载'):
+            forms.save_file(self.ws, self.a, '01', record['fingerprint'], complete=True)
+        self.assertEqual(path.read_bytes(), payload)
+        with patch('archive_app.server.subprocess.run') as run:
+            opened = application_action(self.ws, 'material-open', {'project': self.a, 'number': '01'})
+            self.assertEqual(opened['name'], path.name)
+            self.assertEqual(run.call_args.args[0][-1], str(path))
+        self.assertEqual(path.read_bytes(), payload)
+
+    def test_upload_versions_and_db_failure_preserve_original_bytes(self):
+        record = self.read()
+        path = forms.current_file(self.ws, self.a, '01')
+        old = path.read_bytes()
+        result = application_action(self.ws, 'material-upload', {
+            'project': self.a, 'number': '01', 'fingerprint': record['fingerprint'],
+            'name': path.name, 'content': base64.b64encode(old).decode()})
+        self.assertEqual(result['status'], '待准备')
+        self.assertEqual(path.read_bytes(), old)
+        self.assertEqual(len(result['versions']), 1)
+        with self.ws.connect() as db:
+            db.execute("CREATE TRIGGER fail_save BEFORE UPDATE ON material_documents BEGIN SELECT RAISE(ABORT,'test failure'); END")
+        with self.assertRaises(Exception):
+            forms.save_file(self.ws, self.a, '01', result['fingerprint'], upload=(path.name, b'replacement'))
+        self.assertEqual(path.read_bytes(), old)
+        self.assertEqual(len(self.read()['versions']), 1)
+
+    def test_restore_old_autogenerated_template_keeps_history_and_is_idempotent(self):
+        path = forms.current_file(self.ws, self.a, '01')
+        legacy = b'old autogenerated cover with added course code'
+        path.write_bytes(legacy)
+        with self.ws.connect() as db:
+            db.execute("UPDATE material_documents SET template_version='2026-12-02.1',fields='{\"teacher\":\"旧版自动填写\"}',checksum=? WHERE project_id=? AND number='01'",
+                       (forms.digest(path), self.a))
+        self.assertEqual(forms.restore_original_templates(self.ws, self.a), 1)
+        self.assertEqual(path.read_bytes(), (forms.TEMPLATES / '01.doc').read_bytes())
+        self.assertEqual(forms.restore_original_templates(self.ws, self.a), 0)
+        with self.ws.connect() as db:
+            backup = db.execute("SELECT v.path,p.directory FROM material_versions v JOIN projects p ON p.id=v.project_id WHERE v.project_id=?",
+                                (self.a,)).fetchone()
+        self.assertEqual((Path(backup['directory']) / backup['path']).read_bytes(), legacy)
+
+    def test_restore_leaves_external_changes_and_existing_files_intact(self):
+        path = forms.current_file(self.ws, self.a, '01')
+        with self.ws.connect() as db:
+            db.execute("UPDATE material_documents SET template_version='2026-12-02.1' WHERE project_id=? AND number='01'", (self.a,))
+        edited = path.read_bytes() + b'external'
+        path.write_bytes(edited)
+        self.assertEqual(forms.restore_original_templates(self.ws, self.a), 0)
+        self.assertEqual(path.read_bytes(), edited)
+        with self.ws.connect() as db:
+            db.execute("DELETE FROM material_documents WHERE project_id=? AND number='01'", (self.a,))
+        forms.prepare(self.ws, self.a)
+        self.assertEqual(path.read_bytes(), edited)
+
+
+if __name__ == '__main__':
+    unittest.main()

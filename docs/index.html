@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="华珠教师归档工作台：下载后在自己的电脑管理课程考核、学生作品与归档材料。">
+  <title>华珠教师归档工作台 · 下载与使用</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header><a class="brand" href="./">华珠教师归档工作台</a><nav><a href="#features">功能</a><a href="#install">安装使用</a><a href="https://github.com/miachen0908-afk/huazhu-teacher-workbench">GitHub</a></nav></header>
+  <main>
+    <section class="hero">
+      <p class="eyebrow">课程考核 · 作品评阅 · 教学归档</p>
+      <h1>把学期末的材料，<br>整理成有序的工作。</h1>
+      <p class="intro">从课程名单到成绩汇总，从学生作品到归档材料。下载工作台，在自己的电脑上完成核对、评阅与保存。</p>
+      <div class="actions"><a class="button" href="https://github.com/miachen0908-afk/huazhu-teacher-workbench/archive/refs/heads/main.zip">下载工作台源码 ZIP</a><a class="secondary" href="#install">查看安装步骤</a></div>
+      <p class="caption">当前为源码试用版 · 需安装 Python 3.11+ · macOS / Windows</p>
+      <div class="notice">本页提供介绍和下载。下载后在本机运行工作台，首次使用为空白数据，导入自己的课程资料即可开始。</div>
+    </section>
+    <section id="features"><div class="section-label">一个学期，一张工作台</div><h2>让考核与归档前后衔接</h2><div class="cards">
+      <article><span>课程与考勤</span><h3>先把基础资料核对好</h3><p>导入学期课表、学生名册和学习通签到，核对出勤状态，导出上课点名册。</p></article>
+      <article><span>成绩与评阅</span><h3>逐份看作品，逐人留成绩</h3><p>配置考核任务与评分标准，匹配小组作品，预览材料，保存评分和固定词库评语。</p></article>
+      <article><span>材料与归档</span><h3>把成果放回课程目录</h3><p>汇总过程成绩，准备教务粘贴数据与质量分析，跟踪班级归档进度，使用 Office 或 WPS 编辑模板。</p></article>
+    </div></section>
+    <section id="install" class="install"><div class="section-label">首次使用</div><h2>下载、安装，然后开始</h2><ol>
+      <li><h3>安装 Python</h3><p>从 <a href="https://www.python.org/downloads/">Python 官网</a>安装 3.11 或以上版本。Windows 安装时勾选 “Add Python to PATH”。</p></li>
+      <li><h3>下载并解压</h3><p>点击上方下载按钮，解压整个 ZIP，保留其中的文件结构。</p></li>
+      <li><h3>安装项目依赖</h3><p>macOS 双击 <code>安装依赖.command</code>，Windows 双击 <code>安装依赖.bat</code>。首次安装需要联网。</p></li>
+      <li><h3>启动本地工作台</h3><p>双击对应系统的 <code>启动归档助手</code> 文件。浏览器会打开本机地址 <code>http://127.0.0.1:8765/</code>，使用时保持启动窗口开启。</p></li>
+    </ol><p class="help">macOS 无法直接打开脚本时，可在项目文件夹的终端运行 <code>bash 安装依赖.command</code> 和 <code>bash 启动归档助手.command</code>。</p></section>
+    <section class="questions"><h2>使用前了解这些</h2>
+      <details open><summary>数据保存在哪里？</summary><p>课程和成绩默认保存在项目的「运行数据」文件夹，归档目录可在工作台中更改。网站不会接收你的课程数据。升级前请关闭程序并备份运行数据、归档目录和原始作品。</p></details>
+      <details><summary>需要付费 AI 接口吗？</summary><p>当前工作台不接入 AI API。评分标准识别和固定词库评语使用本地逻辑，图片分组识别使用内置离线组件。</p></details>
+      <details><summary>Word、旧版 Excel 与平台同步需要什么？</summary><p>Word 预览及 XLS/DOC 转换需要另装 LibreOffice。原格式模板可用 Office/WPS 编辑。平台同步为阶段 A 功能，需安装 Playwright Chromium 并人工登录，无法自动下载的项目继续手动处理。详见仓库安装说明。</p></details>
+      <details><summary>这是已经打包好的安装程序吗？</summary><p>目前提供源码版，需安装 Python 和项目依赖。macOS 已进行本地测试，Windows 完整业务流程仍待实机验收。</p></details>
+    </section>
+  </main>
+  <footer><span>华珠教师归档工作台</span><a href="https://github.com/miachen0908-afk/huazhu-teacher-workbench#readme">安装说明与源代码</a></footer>
+</body>
+</html>
