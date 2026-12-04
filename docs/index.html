@@ -26,13 +26,13 @@
     <section id="install" class="install"><div class="section-label">首次使用</div><h2>下载、安装，然后开始</h2><ol>
       <li><h3>安装 Python</h3><p>从 <a href="https://www.python.org/downloads/">Python 官网</a>安装 3.11 或以上版本。Windows 安装时勾选 “Add Python to PATH”。</p></li>
       <li><h3>下载并解压</h3><p>点击上方下载按钮，解压整个 ZIP，保留其中的文件结构。</p></li>
-      <li><h3>安装项目依赖</h3><p>macOS 双击 <code>安装依赖.command</code>，Windows 双击 <code>安装依赖.bat</code>。首次安装需要联网。</p></li>
+      <li><h3>安装依赖和浏览器</h3><p>macOS 双击 <code>安装依赖.command</code>，Windows 双击 <code>安装依赖.bat</code>。脚本会安装依赖、配套 Chromium，并检查浏览器能否启动。首次安装需要联网，已有版本会复用。</p></li>
       <li><h3>启动本地工作台</h3><p>双击对应系统的 <code>启动归档助手</code> 文件。浏览器会打开本机地址 <code>http://127.0.0.1:8765/</code>，使用时保持启动窗口开启。</p></li>
     </ol><p class="help">macOS 无法直接打开脚本时，可在项目文件夹的终端运行 <code>bash 安装依赖.command</code> 和 <code>bash 启动归档助手.command</code>。</p></section>
     <section class="questions"><h2>使用前了解这些</h2>
       <details open><summary>数据保存在哪里？</summary><p>课程和成绩默认保存在项目的「运行数据」文件夹，归档目录可在工作台中更改。网站不会接收你的课程数据。升级前请关闭程序并备份运行数据、归档目录和原始作品。</p></details>
       <details><summary>需要付费 AI 接口吗？</summary><p>当前工作台不接入 AI API。评分标准识别和固定词库评语使用本地逻辑，图片分组识别使用内置离线组件。</p></details>
-      <details><summary>Word、旧版 Excel 与平台同步需要什么？</summary><p>Word 预览及 XLS/DOC 转换需要另装 LibreOffice。原格式模板可用 Office/WPS 编辑。平台同步需安装 Playwright Chromium 并人工登录，可发起教学任务、名单和平时成绩导出。考勤待允许网络实测，受网络限制或无法确认入口时停止并提示。下载后核对导入。详见仓库安装说明。</p></details>
+      <details><summary>Word、旧版 Excel 与平台同步需要什么？</summary><p>Word 预览及 XLS/DOC 转换需要另装 LibreOffice。原格式模板可用 Office/WPS 编辑。平台同步浏览器由安装脚本配置；默认按 Chromium、已安装的 Chrome、Edge 顺序尝试启动，也可在连接设置中指定。账号登录和验证码需本人完成，网络访问限制仍需处理。详见仓库安装说明。</p></details>
       <details><summary>这是已经打包好的安装程序吗？</summary><p>目前提供源码版，需安装 Python 和项目依赖。macOS 已进行本地测试，Windows 完整业务流程仍待实机验收。</p></details>
     </section>
   </main>

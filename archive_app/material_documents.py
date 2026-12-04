@@ -142,8 +142,21 @@ def prepare_project(ws, db, project):
             if number in ('01','08'):
                 from . import material_fill
                 _, values, _ = material_fill.context(db,info['section_id'])
-                payload = material_fill.generate(number,values)
-                fields = {key:values[key] for key in material_fill.KEYS[number]}
+                from . import cover_samples
+                sample = None
+                try:
+                    sample=cover_samples.generate_for(db,info['section_id'],number)
+                except ValueError as error:
+                    db.execute('UPDATE materials SET note=? WHERE project_id=? AND number=?',
+                               (('课程封面样本需核对：' if number=='01' else '课程考场表样本需核对：')+str(error)+' 暂保留原始空白材料。',project,number))
+                    sample='needs_review'
+                if isinstance(sample,tuple):
+                    payload,suffix,fields=sample
+                    path=path.with_suffix(suffix)
+                elif sample!='needs_review':
+                    payload=material_fill.generate(number,values)
+                    fields={key:values[key] for key in material_fill.KEYS[number]}
+
             atomic_write(path, payload)
             count += 1
         db.execute('''INSERT INTO material_documents(project_id,number,current_path,template_version,fields,checksum)
@@ -262,6 +275,8 @@ def save_file(ws, project, number, fingerprint, fields=None, complete=False, upl
                     elif upload:
                         db.execute('DELETE FROM material_autofill WHERE project_id=? AND number=?',(project,number))
                 if upload or complete:
+                    if generated and (generated.get('_cover_sample') or generated.get('_exam_sample')) and info['note'].startswith(('课程封面样本需核对：','课程考场表样本需核对：')):
+                        info['note']=''
                     set_status(db,project,number,'待准备' if upload else '已完成',info['note'])
 
         except BaseException:

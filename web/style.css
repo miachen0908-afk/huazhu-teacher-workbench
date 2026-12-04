@@ -90,3 +90,4 @@ input.task-file{padding:8px 10px;color:var(--muted)}.task-file::file-selector-bu
 
 .platform-connections{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px}.platform-entry{overflow-wrap:anywhere}.platform-snapshot{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;background:#f6f8fc;padding:10px;max-height:320px;overflow:auto}
 @media(max-width:850px){.platform-connections{grid-template-columns:1fr}}
+.cover-preview-grid{display:grid;grid-template-columns:minmax(240px,.8fr) minmax(320px,1.2fr);gap:18px;align-items:start}.cover-preview-paper{margin-top:10px;max-height:54vh;overflow:auto;background:#f3f4f8}.cover-preview-paper .document-paper{padding:8px}.cover-preview-paper img{width:100%;height:auto}@media(max-width:800px){.cover-preview-grid{grid-template-columns:1fr}}

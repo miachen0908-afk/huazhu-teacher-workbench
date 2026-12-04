@@ -1,0 +1,42 @@
+"""Installer step and offline startup check; never connects to teaching platforms."""
+import argparse
+import subprocess
+import sys
+from .browser_runtime import launch_browser, BrowserStartError, MODES
+
+
+def prepare(check_only=False,mode='auto'):
+    installed=True
+    if not check_only:
+        print('正在安装匹配当前版本的 Chromium（已安装的版本会复用）…',flush=True)
+        try: installed=subprocess.run([sys.executable,'-m','playwright','install','chromium']).returncode==0
+        except OSError: installed=False
+        if not installed: print('Chromium 下载未完成，正在检查本机已有的备用浏览器。',flush=True)
+    from playwright.sync_api import sync_playwright
+    try:
+        with sync_playwright() as driver:
+            browser,key=launch_browser(driver,mode,headless=True)
+            version=browser.version
+            browser.close()
+    except BrowserStartError as error:
+        print(str(error),flush=True)
+        return 1
+    print('本地空白页启动检查通过：'+MODES[key]+' '+version,flush=True)
+    if not installed or key!='chromium':
+        print('将使用可用浏览器；在平台连接设置中可更改。Chromium 未就绪时可稍后重新运行「安装依赖」。',flush=True)
+    print('浏览器已就绪。请启动工作台，连接平台并用自己的账号登录。',flush=True)
+    return 0
+
+
+def main():
+    parser=argparse.ArgumentParser(description='自动化浏览器安装与本地检查')
+    parser.add_argument('--check-only',action='store_true')
+    parser.add_argument('--browser',choices=tuple(MODES),default='auto')
+    args=parser.parse_args()
+    try: return prepare(args.check_only,args.browser)
+    except Exception:
+        print('浏览器检查未完成，请确认 Python 依赖已安装后重新运行「安装依赖」。',flush=True)
+        return 1
+
+
+if __name__=='__main__': raise SystemExit(main())

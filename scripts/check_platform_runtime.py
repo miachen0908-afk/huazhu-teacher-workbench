@@ -82,8 +82,7 @@ def main():
         thread.start()
         manager = BrowserManager(Path(directory), lambda *args: downloads.append(args))
         try:
-            manager.start()
-            manager.browser = manager.driver.chromium.launch(headless=True)
+            manager.headless = True
             url = f'http://127.0.0.1:{server.server_port}/'
             snapshot = manager.connect('academic', url + '?ticket=temporary-secret')
             assert snapshot['loginRequired']

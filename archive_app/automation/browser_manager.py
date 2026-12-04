@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from .adapters import describe_page
 from .session_store import SessionStore
+from .browser_runtime import launch_browser, mode_for, MODES
 from ..workspace import name_segment
 
 
@@ -17,8 +18,11 @@ class BrowserManager:
         self.driver = None
         self.contexts = {}
         self.browser = None
+        self.platform_browsers = {}
+        self.browser_choices = {}
         self.store = SessionStore(directory)
         self.receipts = {}
+        self.headless = False
 
     def start(self):
         if self.driver is None:
@@ -27,11 +31,19 @@ class BrowserManager:
 
     def connect(self, platform, url):
         self.start()
+        selected=mode_for(self.directory,platform)
+        if platform in self.contexts and self.browser_choices.get(platform,{}).get('mode')!=selected:
+            self.disconnect(platform)
         if platform not in self.contexts:
-            if self.browser is None or not self.browser.is_connected():
-                self.browser = self.driver.chromium.launch(headless=False)
             state = self.store.load(platform)
-            context = self.browser.new_context(accept_downloads=True, storage_state=state)
+            browser,actual=launch_browser(self.driver,selected,headless=self.headless)
+            try: context = browser.new_context(accept_downloads=True, storage_state=state)
+            except Exception:
+                browser.close()
+                raise
+            self.platform_browsers[platform]=browser
+            self.browser_choices[platform]={'mode':selected,'actual':actual,'name':MODES[actual],'version':browser.version}
+            self.browser=browser
             self.contexts[platform] = context
             context.on('page', lambda page: self.watch_downloads(platform, page))
             for page in context.pages:
@@ -44,7 +56,8 @@ class BrowserManager:
         page.locator('body').wait_for(state='visible', timeout=20000)
         page.bring_to_front()
         result = describe_page(page)
-        result["browserVersion"] = self.browser.version
+        result['browserVersion']=self.platform_browsers[platform].version
+        result['browser']=self.browser_choices[platform]
         return result
 
     def watch_downloads(self, platform, page):
@@ -82,7 +95,8 @@ class BrowserManager:
         if not pages:
             raise ValueError('请先在平台浏览器中打开待调研页面。')
         result = describe_page(pages[-1])
-        result['browserVersion'] = self.browser.version
+        result['browserVersion'] = self.platform_browsers[platform].version
+        result['browser']=self.browser_choices[platform]
         self.store.save(platform, context.storage_state(indexed_db=True))
         return result
 
@@ -93,12 +107,16 @@ class BrowserManager:
 
     def disconnect(self, platform, save=True):
         context = self.contexts.pop(platform, None)
-        if context:
+        try:
+            if context and save:
+                self.store.save(platform, context.storage_state(indexed_db=True))
+        finally:
             try:
-                if save:
-                    self.store.save(platform, context.storage_state(indexed_db=True))
+                if context: context.close()
             finally:
-                context.close()
+                browser=self.platform_browsers.pop(platform,None)
+                if browser: browser.close()
+                self.browser_choices.pop(platform,None)
 
     def pump(self):
         for platform, context in list(self.contexts.items()):
@@ -108,12 +126,12 @@ class BrowserManager:
                 else:
                     self.disconnect(platform)
             except Exception:
-                self.contexts.pop(platform, None)
+                try: self.disconnect(platform,save=False)
+                except Exception: pass
 
     def close(self):
         for platform in list(self.contexts):
-            self.disconnect(platform)
-        if self.browser:
-            self.browser.close()
+            try: self.disconnect(platform)
+            except Exception: pass
         if self.driver:
             self.driver.stop()

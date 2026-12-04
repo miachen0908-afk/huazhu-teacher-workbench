@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import assignment_import, assignment_summary, attendance_import, grade_exports, grades, imports, material_batch, material_documents, shared_materials, quality_reports, review_import, rubrics, task_documents, raw_materials
+from . import cover_samples, assignment_import, assignment_summary, attendance_import, grade_exports, grades, imports, material_batch, material_documents, shared_materials, quality_reports, review_import, rubrics, task_documents, raw_materials
 from .media import KINDS
 from .workspace import STATUSES, Workspace, decoded, packed, path_input
 from .automation.service import service as platform_service
@@ -201,6 +201,10 @@ def application_action(ws, action, data):
         folder = ws.directory / '平台下载' / data['platform']
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         return open_local_folder(folder)
+    if action == 'cover-copy-preview':
+        return cover_samples.preview(ws,data)
+    if action == 'cover-copy-apply':
+        return cover_samples.apply(ws,data)
     if action == 'material-batch':
         return material_batch.commit(ws,data)
     if action == 'material-shared-choose':
@@ -507,6 +511,17 @@ class Handler(BaseHTTPRequestHandler):
                 filename = asset[1]
                 mime = 'text/javascript' if filename.endswith('.js') else 'application/octet-stream'
                 return self.send_file(ROOT / 'web' / 'ocr' / filename, mime, wasm_worker=filename == 'worker.min.js')
+            cover = re.fullmatch(r'/api/cover-previews/([a-f0-9]{32})/(source|\d+)(?:/(document|pages/\d+))?',url.path)
+            if cover:
+                pdf,word=cover_samples.asset(ws,cover[1],cover[2])
+                if 'download' in parse_qs(url.query):
+                    return self.send_file(word,'application/octet-stream',word.name)
+                if cover[3]=='document':return self.respond({'pages':pdf_pages(pdf)})
+                if cover[3]:
+                    page=int(cover[3].split('/')[1]);pages=pdf_pages(pdf)
+                    if not pages or not 1<=page<=pages:raise ValueError('此页不可用。')
+                    return self.send_file(pdf_image(ws,pdf,page),'image/png')
+                return self.send_file(pdf,'application/pdf')
             if url.path == '/api/material-batch':
                 return self.respond(material_batch.preview(ws,int(parse_qs(url.query)['offering'][0])))
             legacy = re.fullmatch(r'/api/material-legacy/(\d+)/(02|03)',url.path)
@@ -633,7 +648,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             action = self.path.removeprefix('/api/actions/')
             size = int(self.headers.get('Content-Length', '0'))
-            limit = 24 * 1024 * 1024 if action in ('task', 'task-document', 'assignment-scores', 'attendance-import', 'material-upload') else 2 * 1024 * 1024
+            limit = 24 * 1024 * 1024 if action in ('task', 'task-document', 'assignment-scores', 'attendance-import', 'material-upload', 'cover-copy-preview') else 2 * 1024 * 1024
             if not 0 < size <= limit:
                 raise ValueError('提交内容为空或过大。')
             data = json.loads(self.rfile.read(size))

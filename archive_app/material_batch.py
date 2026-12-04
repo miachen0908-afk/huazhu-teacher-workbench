@@ -3,14 +3,16 @@ import hashlib
 import json
 import sqlite3
 
-from . import material_documents as md, material_fill as fill
+from . import material_documents as md, material_fill as fill, cover_samples
 from .workspace import packed
 
 
 def file_preview(db,project,number,values):
+    sample = cover_samples.sample_model(db,values['_offering'],number)
+    wanted = cover_samples.sample_values(number,values,sample['version']) if sample else {k:values[k] for k in fill.KEYS[number]}
     if not project:
         return {'number':number,'fingerprint':'','mode':'new','name':'待创建','changes':[
-            {'label':fill.LABELS[key],'before':'','after':values[key]} for key in fill.KEYS[number]]}
+            {'label':fill.LABELS.get(key,'课程材料样本'),'before':'','after':('当前课程样本' if key in ('_cover_sample','_exam_sample') else wanted[key])} for key in wanted],'values':wanted}
     info=md.material_info(db,project,number)
     path=md.path_for(info)
     fingerprint=md.digest(path) if path else ''
@@ -33,13 +35,13 @@ def file_preview(db,project,number,values):
         mode,reason='protected','已有编辑或上传记录，保留当前文件。'
     elif not auto and histories:
         reason='当前内容与原始模板一致，但有历史版本；请勾选确认后再填写。'
-    changes=[{'label':fill.LABELS[key],'before':old.get(key,''),'after':values[key]} for key in fill.KEYS[number]
-             if old.get(key,'')!=values[key] or not auto]
+    changes=[{'label':fill.LABELS.get(key,'课程材料样本'),'before':('已设置' if old.get(key) else '') if key in ('_cover_sample','_exam_sample') else old.get(key,''),'after':'当前课程样本' if key in ('_cover_sample','_exam_sample') else wanted[key]} for key in wanted
+             if old.get(key,'')!=wanted[key] or not auto]
     if mode=='update' and auto and not changes:
         mode='unchanged'
     name=path.name if path else number+'.'+info['title']+('.doc' if number=='01' else '.docx')
     return {'number':number,'fingerprint':fingerprint,'mode':mode,'reason':reason,'name':name,
-            'requiresConfirmation':bool(not auto and histories and fingerprint==raw_hash),'changes':changes}
+            'values':wanted,'requiresConfirmation':bool(not auto and histories and fingerprint==raw_hash),'changes':changes}
 
 
 def token(rows):
@@ -55,7 +57,7 @@ def preview_db(db,offering):
     for section in db.execute('''SELECT s.id,p.id project_id FROM sections s LEFT JOIN projects p ON p.section_id=s.id
         WHERE s.offering_id=? AND NOT EXISTS(SELECT 1 FROM archive_removed_projects r WHERE r.project_id=p.id) ORDER BY s.code''',(offering,)):
         info,values,warnings=fill.context(db,section['id'])
-        files=[file_preview(db,section['project_id'],n,values) for n in ('01','08')]
+        files=[file_preview(db,section['project_id'],n,{**values,'_offering':offering}) for n in ('01','08')]
         rows.append({'section':section['id'],'project':section['project_id'],'code':info['code'],'name':info['name'],
                      'values':values,'warnings':warnings,'files':files})
     return {'course':dict(course),'rows':rows,'revision':token(rows)}
@@ -86,10 +88,13 @@ def commit(ws,data):
                     with ws.connect() as db:
                         db.execute('BEGIN IMMEDIATE')
                         _,latest,warnings=fill.context(db,row['section'])
-                        if latest!=row['values'] or warnings!=row['warnings'] or db.execute('SELECT 1 FROM projects WHERE section_id=?',(row['section'],)).fetchone():
+                        sample_changes=any(file_preview(db,None,f['number'],{**latest,'_offering':offering})['values']!=f['values'] for f in row['files'])
+                        if latest!=row['values'] or sample_changes or warnings!=row['warnings'] or db.execute('SELECT 1 FROM projects WHERE section_id=?',(row['section'],)).fetchone():
                             raise ValueError('课程、名册或项目已变化，请重新加载。')
                         row['project']=ws.create_project(db,row['section'])['id']
-                    generated+=2
+                        needs_review=[r['note'] for r in db.execute("SELECT note FROM materials WHERE project_id=? AND number IN ('01','08')",(row['project'],)) if r['note'].startswith(('课程封面样本需核对：','课程考场表样本需核对：'))]
+                    generated+=2-len(needs_review)
+                    for note in needs_review:failed.append({'section':row['section'],'name':row['name'],'error':note})
                     continue
                 for f in row['files']:
                     if f['mode']=='protected':
@@ -98,15 +103,23 @@ def commit(ws,data):
                     if f['mode']=='unchanged':
                         unchanged+=1
                         continue
-                    payload=fill.generate(f['number'],row['values'])
+                    with ws.connect() as db:
+                        sample=cover_samples.generate_for(db,row['section'],f['number'])
+                    if sample:
+                        payload,suffix,generated_values=sample
+                        name=f['name'].rsplit('.',1)[0]+suffix
+                    else:
+                        payload=fill.generate(f['number'],row['values'])
+                        generated_values={k:row['values'][k] for k in fill.KEYS[f['number']]}
+                        name=f['name']
                     # Recheck both data and file after potentially slow Word conversion.
                     with ws.connect() as db:
                         _,latest,warnings=fill.context(db,row['section'])
-                        fresh=file_preview(db,row['project'],f['number'],latest)
-                    if latest!=row['values'] or warnings!=row['warnings'] or fresh['fingerprint']!=f['fingerprint'] or fresh['mode'] not in ('new','update'):
+                        fresh=file_preview(db,row['project'],f['number'],{**latest,'_offering':offering})
+                    if latest!=row['values'] or fresh['values']!=f['values'] or warnings!=row['warnings'] or fresh['fingerprint']!=f['fingerprint'] or fresh['mode'] not in ('new','update'):
                         raise ValueError('生成期间课程、名册或文件已变化，请重新加载。')
-                    md.save_file(ws,row['project'],f['number'],f['fingerprint'],upload=(f['name'],payload),
-                                 generated={k:row['values'][k] for k in fill.KEYS[f['number']]})
+                    md.save_file(ws,row['project'],f['number'],f['fingerprint'],upload=(name,payload),
+                                 generated=generated_values)
                     generated+=1
             except (ValueError,OSError,sqlite3.Error) as error:
                 failed.append({'section':row['section'],'name':row['name'],'error':str(error)})

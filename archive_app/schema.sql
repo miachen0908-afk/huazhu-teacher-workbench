@@ -164,6 +164,10 @@ CREATE TABLE IF NOT EXISTS platform_connections (
  platform TEXT PRIMARY KEY, entry_url TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'disconnected',
  account_label TEXT NOT NULL DEFAULT '', last_inspected TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS platform_browser_preferences (
+ platform TEXT PRIMARY KEY REFERENCES platform_connections(platform), mode TEXT NOT NULL DEFAULT 'auto'
+ CHECK(mode IN ('auto','chromium','chrome','msedge'))
+);
 CREATE TABLE IF NOT EXISTS sync_tasks (
  id INTEGER PRIMARY KEY, platform TEXT NOT NULL REFERENCES platform_connections(platform),
  action TEXT NOT NULL, status TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0,
@@ -204,4 +208,19 @@ CREATE TABLE IF NOT EXISTS raw_download_context (
 CREATE TABLE IF NOT EXISTS raw_download_files (
  download_id INTEGER NOT NULL REFERENCES platform_downloads(id), raw_id INTEGER NOT NULL REFERENCES raw_material_files(id),
  PRIMARY KEY(download_id,raw_id)
+);
+CREATE TABLE IF NOT EXISTS course_cover_samples (
+ offering_id INTEGER PRIMARY KEY REFERENCES offerings,
+ directory TEXT NOT NULL, original_path TEXT NOT NULL, docx_path TEXT NOT NULL,
+ source_section INTEGER NOT NULL REFERENCES sections, source_name TEXT NOT NULL,
+ version TEXT NOT NULL, checksum TEXT NOT NULL, geometry_json TEXT NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS course_exam_samples (
+ offering_id INTEGER PRIMARY KEY REFERENCES offerings,
+ directory TEXT NOT NULL, original_path TEXT NOT NULL, docx_path TEXT NOT NULL,
+ source_section INTEGER NOT NULL REFERENCES sections, source_name TEXT NOT NULL,
+ version TEXT NOT NULL, checksum TEXT NOT NULL, geometry_json TEXT NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

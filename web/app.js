@@ -230,7 +230,7 @@ function materialRow(section,item){
   const data=`data-project="${section.project_id}" data-id="${item.number}"`;
   const operation=(name,action,glyph,disabled=false)=>btn('',action,{className:'icon-button material-icon',glyph,title:name,data:data+(disabled?' disabled':'')});
   return `<tr><td><span class="row-title">${safe(item.number+' '+item.title)}</span>${item.shared?`<span class="row-sub">${tag('课程共用','info')}</span>`:''}${item.note?`<span class="row-sub">${safe(item.note)}</span>`:''}</td>
-    <td>${item.current?`<button type="button" class="material-filename" data-action="material-open" ${data}>${safe(item.current)}</button>`:item.needsChoice?btn('选择课程共用文件','material-choose',{className:'small',data}):'—'}</td>
+    <td>${item.current?`<button type="button" class="material-filename" data-action="material-open" ${data}>${safe(item.current)}</button>${['01','08'].includes(item.number)?`<div class="actions section-gap">${btn('应用到其他班级','cover-copy',{className:'small',data})}</div>`:''}`:item.needsChoice?btn('选择课程共用文件','material-choose',{className:'small',data}):'—'}</td>
     <td><button type="button" class="material-status" data-action="material" ${data} aria-label="调整${safe(item.title)}状态">${tag(item.effective,item.missing?'warn':['已完成','已归档'].includes(item.effective)?'good':'')}</button>${item.missing?`<span class="row-sub">${item.needsChoice?'请先选择共用版本':'当前文件缺失'}</span>`:''}</td>
     <td><div class="actions material-actions">${operation('上传','material-upload','upload')}${operation('下载当前文件','material-download','download',!item.current||item.missing)}${operation('打开文件位置','open-project','folder')}${operation('用 Word/WPS 打开','material-open','edit',!item.current||item.missing)}</div></td></tr>`;
 }
@@ -239,19 +239,52 @@ async function refreshMaterialProject(){
   if(state.page!=='home'||!state.project||dialog.open) return;
   try{await reload();draw();}catch(error){message(error.message,true);}
 }
+let coverDraft=null,coverPreview=null,coverBusy=false;
+function coverSourceDialog(project,number='01',sourceSection=0){
+  const title=number==='08'?'考场情况记录表':'封面';
+  const section=state.overview.offerings.flatMap(c=>c.sections).find(s=>s.project_id===project);
+  const course=state.overview.offerings.find(c=>c.sections.some(s=>s.project_id===project));
+  if(!course) throw new Error('找不到该课程。');
+  const sources=course.sections.filter(s=>s.project_id),chosen=sources.find(s=>s.id===sourceSection)||section;
+  coverDraft={project,number,source_section:chosen.id,source_mode:'current',source_text:chosen.name};
+  showDialog(`应用${title}到其他班级`,form('cover-copy-preview',
+    `<p class="subtle">请先在 Word/WPS 中保存调整好的${title}。沿用它的排版和课程信息，${number==='08'?'替换班名，并按目标班名单更新应考人数':'只替换目标班名'}，保存为本课程后续使用的样本。</p>`+
+    select('source_section','源班级',sources.map(s=>option(s.id,s.code+' · '+s.name,chosen.id)).join(''))+
+    select('source_mode',title+'来源',option('current','使用源班级当前文件')+option('upload','上传调整好的'+title))+
+    `<label class="label" id="cover-upload" hidden><span>DOC 或 DOCX ${title}（最大 16 MB）</span><input type="file" name="file" accept=".doc,.docx"></label>`+
+    field('source_text','文档中的源班名（可核对）',chosen.name,'required')+
+    '<p class="subtle">若文档内使用了简称，请填写实际显示的班名。样本仅用于本学期、本课程。</p>','生成预览'),true);
+}
+function coverPreviewView(result,selected=null){
+  coverPreview=result;
+  const title=result.number==='08'?'考场情况记录表':'封面';
+  const rows=result.rows.map(r=>`<tr><td><input type="checkbox" name="sections" value="${r.section}" aria-label="选择${safe(r.name)}" ${r.ok?'':'disabled'} ${r.ok&&(selected?selected.has(r.section):r.default)?'checked':''}></td><td><strong>${safe(r.name)}</strong><span class="row-sub">${safe(r.code)} · ${safe(r.status)}</span>${!r.default&&r.ok?'<span class="row-sub material-warning">已有编辑或确认状态，勾选后将覆盖并恢复待准备。</span>':''}${result.number==='08'?`<span class="row-sub">应考人数：${safe(r.expected||'待核对')}${r.warnings.length?' · '+safe(r.warnings.join(' ')):''}</span>`:''}${r.error?`<span class="row-sub material-warning">需核对 · ${safe(r.error)}</span>`:''}</td></tr>`).join('');
+  const available=result.rows.filter(r=>r.ok);
+  const selectedPreview=available[0]?.section||'source';
+  const choices=available.map(r=>option(r.section,r.name,selectedPreview)).join('')+option('source','源'+title,selectedPreview);
+  showDialog(`核对${title}批量覆盖`,`<form data-form="cover-copy-apply"><p class="subtle">${result.number==='08'?'替换班名并更新应考人数':'只替换班名'}，其他内容沿用样本。旧文件保留为历史；覆盖后为待准备。未勾选时仅保存课程样本。预览优先展示最长的可用班名。</p>
+    <div class="cover-preview-grid"><div class="table-wrap"><table><thead><tr><th>选择</th><th>同课程目标班级</th></tr></thead><tbody>${rows}</tbody></table>${rows?'':empty('本课程暂无其他归档教学班，可先保存样本供后续使用。')}</div>
+    <div><label class="label"><span>预览文件</span><select id="cover-preview-section">${choices}</select></label><div class="document-view cover-preview-paper" data-cover-focus="${coverPreview.focus_ratio||.6}" data-initial-page="${coverPreview.focus_page||1}" data-document="/api/cover-previews/${result.token}/${selectedPreview}" data-title="材料预览"><p class="empty">正在加载预览…</p></div></div></div>
+    <div class="form-error" role="alert"></div><div class="form-actions">${btn('重新生成预览','cover-copy-reload')}${btn('取消','close')}<button class="button primary" type="submit">保存样本并覆盖所选班级</button></div></form>`,true);
+}
+async function reloadCoverPreview(){
+  const selected=new Set($$('#dialog input[name="sections"]:checked').map(c=>+c.value));
+  coverBusy=true;
+  try{coverPreviewView(await api('cover-copy-preview',coverDraft),selected);}finally{coverBusy=false;}
+}
 let materialBatchDraft=null;
 let materialBatchSaving=false;
 async function materialBatchDialog(course){
   const result=await api(`material-batch?offering=${course}`);
   materialBatchDraft=result;
-  const modes={new:'将创建并填写',update:'待填写',unchanged:'已与课程信息一致',protected:'保留原文件，需核对'};
+  const modes={new:'将创建并填写',update:'待填写',unchanged:'无需更新',protected:'保留原文件，需核对'};
   const rowHtml=result.rows.map(row=>{
     const available=row.files.some(f=>['new','update'].includes(f.mode));
     const fields=row.files.map(f=>`<details class="material-batch-diff"><summary>${f.number==='01'?'试卷封面':'考场情况记录表'} · ${modes[f.mode]}</summary>${f.reason?`<p class="subtle">${safe(f.reason)}</p>`:''}${f.changes.length?`<table><thead><tr><th>字段</th><th>原填写值</th><th>将填写为</th></tr></thead><tbody>${f.changes.map(v=>`<tr><td>${safe(v.label)}</td><td>${safe(v.before||'—')}</td><td>${safe(v.after||'留空')}</td></tr>`).join('')}</tbody></table>`:''}</details>`).join('');
     return `<tr><td><input type="checkbox" name="sections" value="${row.section}" aria-label="选择${safe(row.name)}" ${available?(row.files.some(f=>f.requiresConfirmation)?'':'checked'):'disabled'}></td><td><strong>${safe(row.name)}</strong><span class="row-sub">${safe(row.code)}</span>${row.warnings.map(w=>`<span class="row-sub material-warning">${safe(w)}</span>`).join('')}</td><td>${fields}</td></tr>`;
   }).join('');
   const hasWork=result.rows.some(row=>row.files.some(f=>['new','update'].includes(f.mode)));
-  showDialog('批量填写班级材料',`<form data-form="material-batch"><p class="subtle">${safe(result.course.term+' · '+result.course.name)}。只填写封面和考场记录表中的已知信息，生成后保持待准备。已有编辑或上传内容会保留。</p><div class="table-wrap"><table><thead><tr><th>选择</th><th>教学班及识别提示</th><th>拟填写内容（展开核对）</th></tr></thead><tbody>${rowHtml}</tbody></table></div>${result.rows.length?'':empty('暂无可填写的教学班。')}<div class="form-error" role="alert"></div><div class="form-actions">${btn('重新识别','material-batch',{data:`data-id="${course}"`})}${btn('取消','close')}<button type="submit" class="button primary" ${hasWork?'':'disabled'}>确认并填写所选班级</button></div></form>`,true);
+  showDialog('批量填写班级材料',`<form data-form="material-batch"><p class="subtle">${safe(result.course.term+' · '+result.course.name)}。已设置课程样本时，封面只替换班名，考场表替换班名和应考人数；没有样本时按已知信息填写。生成后保持待准备，已有编辑或上传内容会保留。</p><div class="table-wrap"><table><thead><tr><th>选择</th><th>教学班及识别提示</th><th>拟填写内容（展开核对）</th></tr></thead><tbody>${rowHtml}</tbody></table></div>${result.rows.length?'':empty('暂无可填写的教学班。')}<div class="form-error" role="alert"></div><div class="form-actions">${btn('重新识别','material-batch',{data:`data-id="${course}"`})}${btn('取消','close')}<button type="submit" class="button primary" ${hasWork?'':'disabled'}>确认并填写所选班级</button></div></form>`,true);
 }
 async function materialChoiceDialog(project,number){
   const record=await api(materialUrl(project,number));
@@ -286,7 +319,8 @@ function platformsPage(){
       const busy=platformData.tasks.some(task=>task.platform===key&&['queued','running'].includes(task.status));
       return `<section class="panel">${header(connection.name,connection.statusLabel)}
         <div class="panel-body field-stack"><p class="subtle">账号备注 ${safe(connection.account_label||'待教师填写')}<br>
-        最近操作 ${safe(shortDate(connection.last_inspected)||'尚无记录')}<br>已记录下载 ${connection.downloads} 份</p>
+        最近操作 ${safe(shortDate(connection.last_inspected)||'尚无记录')}<br>已记录下载 ${connection.downloads} 份<br>
+        自动化浏览器 ${safe(connection.browser_actual?.name?connection.browser_actual.name+' '+connection.browser_actual.version:({auto:'自动选择',chromium:'Chromium',chrome:'Google Chrome',msedge:'Microsoft Edge'}[connection.browser_mode||'auto']))}</p>
         <p class="subtle platform-entry">${safe(connection.entry_url)}</p>
         <div class="actions">${Object.entries(actions).filter(([action])=>!action.startsWith('export-')).map(([action,label])=>btn(label,'platform-run',{
           className:action==='connect'?'primary':'small',data:`data-platform="${key}" data-operation="${action}" ${busy?'disabled':''}`
@@ -625,7 +659,7 @@ async function prepareDocuments(parent){
         continue;
       }
       pane.dataset.pages=information.pages;
-      drawDocument(pane,1);
+      drawDocument(pane,Math.min(Number(pane.dataset.initialPage)||1,information.pages));
     }catch(error){
       if(pane.isConnected) pane.innerHTML=empty(error.message);
     }
@@ -1145,6 +1179,7 @@ async function copyGrades(){
 async function handleButton(button){
   const {action,id,project,page,group}=button.dataset;
   const number=Number(id);
+  if(coverBusy&&(action==='close'||action.startsWith('cover-copy'))) return message('正在处理材料，请稍候');
   if(materialBatchSaving&&(action.startsWith('material-')||action==='close')) return message('正在生成文件，请稍候');
   if(['navigate','home','courses','review-course','review-section','task-review','select-group','select-student','grade-section','grade-review','grade-assignment-review'].includes(action)&&!leaveDraft()) return;
   if(['plan','roster','attendance-rule','attendance-upload'].includes(action) && (state.gradeSaving || state.gradeEdits.size)) {
@@ -1182,6 +1217,8 @@ async function handleButton(button){
         `<input type="hidden" name="platform" value="${connection.platform}">`+
         field('entry_url','平台入口地址',connection.entry_url,'type="url" required')+
         field('account_label','账号备注（可选）',connection.account_label,'maxlength="80"')+
+        select('browser_mode','自动化浏览器',option('auto','自动（Chromium → Chrome → Edge）',connection.browser_mode||'auto')+(platformData.browsers||[]).map(b=>option(b.mode,b.name+(b.installed?' · 已检测到':' · 未检测到'),connection.browser_mode||'auto')).join(''))+
+        '<p class="subtle">首次运行「安装依赖」会安装并检查 Chromium。自动模式只在浏览器启动失败时尝试本机 Chrome、Edge；平台网络错误不会触发切换。切换后重新连接，密码和验证码仍在独立窗口填写。</p>'+
         '<p class="subtle">密码和验证码在平台浏览器中填写。入口地址保存时去掉临时参数。</p>'));
     }
 
@@ -1253,6 +1290,8 @@ async function handleButton(button){
       state.task=number;
       return navigate(reviewPageFor(task.kind));
     }
+    case 'cover-copy': return coverSourceDialog(+project,id);
+    case 'cover-copy-reload': return reloadCoverPreview();
     case 'material-batch': return materialBatchDialog(number);
     case 'material-choose': return materialChoiceDialog(+project,id);
     case 'material-edit':
@@ -1391,6 +1430,29 @@ async function submitForm(target, submitter){
   const optionalId=name=>Number(value(name))||null;
   let result,status;
   switch(type){
+    case 'cover-copy-preview': {
+      coverDraft={...coverDraft,source_section:+value('source_section'),source_mode:value('source_mode'),source_text:value('source_text')};
+      if(coverDraft.source_mode==='upload'){
+        const file=values.get('file');
+        if(!file?.size||file.size>16*1024*1024) throw new Error('请选择不超过 16 MB 的 Word 文件。');
+        coverDraft.name=file.name;coverDraft.content=await readUpload(file);
+      }
+      coverBusy=true;submitter.textContent='正在生成并核对排版…';
+      try{coverPreviewView(await api(type,coverDraft));}finally{coverBusy=false;}
+      return;
+    }
+    case 'cover-copy-apply': {
+      const sections=values.getAll('sections').map(Number);
+      coverBusy=true;submitter.textContent='正在保存样本和文件…';
+      try{
+        const result=await api(type,{token:coverPreview.token,sections});
+        await reload();draw();
+        const title=coverPreview.number==='08'?'考场情况记录表':'封面';
+        showDialog(`${title}应用结果`,`<p>课程${title}样本已保存，已更新 ${result.completed.length} 个班级。</p>${result.failed.map(r=>`<p class="callout warn">${safe(r.name)} · ${safe(r.error)}</p>`).join('')}<p class="subtle">旧文件已保留。后续新增班级沿用此样本；无法保持排版的班级需重新核对。</p><div class="form-actions">${btn('关闭','close',{className:'primary'})}</div>`);
+      }finally{coverBusy=false;}
+      return;
+    }
+
     case 'raw-assign': {
       const result=await api('raw-organize',{download:+value('download'),kind:value('kind'),section:optionalId('section'),term:value('term')});
       dialog.close();await loadPlatforms();return message(result.pending?'归档未完成，请核对归属、归档项目及保存位置。':'原始资料已归档');
@@ -1399,7 +1461,7 @@ async function submitForm(target, submitter){
       await api('platform-task',{platform:value('platform'),action:value('operation'),term:value('term'),course:value('course'),offering:optionalId('offering'),sections:values.getAll('sections').map(Number)});
       dialog.close();await loadPlatforms();return message('导出任务已开始，请查看进度和下载结果');
     case 'platform-settings':
-      await api(type,{platform:value('platform'),entry_url:value('entry_url'),account_label:value('account_label')});
+      await api(type,{platform:value('platform'),entry_url:value('entry_url'),account_label:value('account_label'),browser_mode:value('browser_mode')});
       dialog.close();await loadPlatforms();return message('平台连接设置已保存');
 
     case 'material-shared-choose':
@@ -1670,7 +1732,7 @@ async function submitForm(target, submitter){
 }
 window.addEventListener('focus',refreshMaterialProject);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden) refreshMaterialProject();});
-dialog.addEventListener('cancel',event=>{if(materialBatchSaving) event.preventDefault();});
+dialog.addEventListener('cancel',event=>{if(materialBatchSaving||coverBusy) event.preventDefault();});
 dialog.addEventListener('close',()=>{
   if(dialog.open) return;
   imageRecognition?.abort();
@@ -1720,7 +1782,15 @@ document.addEventListener('change',async event=>{
     'grade-course':state.offering,'grade-section':state.gradeSection}[action];
   if(oldValue!==undefined && !leaveDraft()){target.value=oldValue;return;}
   try{
-    if(action==='platform-export-course'){
+    if(target.name==='source_section'&&target.closest('[data-form="cover-copy-preview"]')){
+      target.form.elements.source_text.value=sectionBy(+target.value).name;
+    }else if(target.name==='source_mode'&&target.closest('[data-form="cover-copy-preview"]')){
+      $('#cover-upload').hidden=target.value!=='upload';
+    }else if(action==='cover-preview-section'){
+      const holder=$('.cover-preview-paper',dialog).parentElement;
+      $('.cover-preview-paper',holder).outerHTML=`<div class="document-view cover-preview-paper" data-cover-focus="${coverPreview.focus_ratio||.6}" data-initial-page="${coverPreview.focus_page||1}" data-document="/api/cover-previews/${coverPreview.token}/${target.value}" data-title="材料预览"><p class="empty">正在加载…</p></div>`;
+      prepareDocuments(holder);
+    }else if(action==='platform-export-course'){
       const current=target.closest('form');
       platformExportDialog(current.elements.platform.value,current.elements.operation.value,+target.value);
     }else if(action==='project-offering'){
@@ -1759,6 +1829,14 @@ document.addEventListener('change',async event=>{
     }else if(action==='file-filter') filesDialog(target.value);
   }catch(error){message(error.message,true);}
 });
+document.addEventListener('load',event=>{
+  const img=event.target;
+  if(img.tagName!=='IMG') return;
+  const pane=img.closest('.cover-preview-paper');
+  if(!pane) return;
+  const ratio=Number(pane.dataset.coverFocus);
+  if(Number.isFinite(ratio)) pane.scrollTop=Math.max(0,img.getBoundingClientRect().top-pane.getBoundingClientRect().top+pane.scrollTop+img.clientHeight*ratio-pane.clientHeight*.45);
+},true);
 document.addEventListener('error',event=>{
   if(event.target?.tagName==='VIDEO'&&$('#video-error')) $('#video-error').hidden=false;
 },true);
@@ -1772,7 +1850,7 @@ window.addEventListener('hashchange',async()=>{
   try{await navigate(page);}
   catch(error){message(error.message,true);}
 });
-window.addEventListener('beforeunload',event=>{if(materialBatchSaving||state.gradeSaving||(isReviewPage(state.page)&&state.draft?.dirty)||state.gradeEdits.size||assignmentChangeCount()){event.preventDefault();event.returnValue='';}});
+window.addEventListener('beforeunload',event=>{if(coverBusy||materialBatchSaving||state.gradeSaving||(isReviewPage(state.page)&&state.draft?.dirty)||state.gradeEdits.size||assignmentChangeCount()){event.preventDefault();event.returnValue='';}});
 try{
   await reload();
   if(Object.hasOwn(pageAliases,initialHash)) history.replaceState(null,'',`#${state.page}`);

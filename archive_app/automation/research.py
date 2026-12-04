@@ -8,6 +8,7 @@ from .adapters.academic import export_schedule
 from .adapters.chaoxing import course_workspace, open_assignments, assignment_entries, export_assignment
 from .downloads import CollectionRun
 from .session_store import SessionStore
+from .browser_runtime import MODES, launch_browser, mode_for, BrowserStartError
 from ..assignment_import import read_table
 from ..imports import schedule, sheets
 from ..workspace import Workspace
@@ -124,6 +125,7 @@ def main(argv=None):
     parser.add_argument('--timeout', type=int, default=30000)
     parser.add_argument('--no-manual-wait', action='store_true', help='自动步骤结束后关闭采集窗口')
     parser.add_argument('--check', action='store_true', help='只检查本地环境，不访问平台')
+    parser.add_argument('--browser',choices=tuple(MODES),default=None,help='自动化浏览器；未指定时使用各平台连接设置')
     args = parser.parse_args(argv)
     from playwright.sync_api import sync_playwright
     ws = Workspace(args.data)
@@ -132,20 +134,25 @@ def main(argv=None):
     run = None
     try:
         with sync_playwright() as driver:
-            browser = driver.chromium.launch(headless=args.check)
             if args.check:
-                print('本地环境检查通过。Chromium ' + browser.version)
+                platforms=list(PLATFORMS) if args.platform=='all' else [args.platform]
+                for platform in platforms:
+                    browser,actual=launch_browser(driver,args.browser or mode_for(ws.directory,platform),headless=True)
+                    print(PLATFORMS[platform]['name']+' 本地检查通过：'+MODES[actual]+' '+browser.version)
+                    browser.close()
                 print('课程与学期已唯一匹配，正式名单班级数 ' + str(len(rosters)))
-                browser.close()
                 return 0
             run = CollectionRun(ws, args.course, term)
             platforms = list(PLATFORMS) if args.platform == 'all' else [args.platform]
             for platform in platforms:
                 context = None
+                browser = None
                 try:
                     with ws.connect() as db:
                         row = db.execute('SELECT entry_url FROM platform_connections WHERE platform=?', (platform,)).fetchone()
                     entry = row['entry_url'] if row and row['entry_url'] else PLATFORMS[platform]['entry_url']
+                    browser,actual=launch_browser(driver,args.browser or mode_for(ws.directory,platform))
+                    print('本次使用：'+MODES[actual]+' '+browser.version,flush=True)
                     context = browser.new_context(storage_state=store.load(platform), accept_downloads=True)
                     def watch(page, key=platform):
                         page.on('download', lambda download: run.download(key, download))
@@ -169,12 +176,14 @@ def main(argv=None):
                 except KeyboardInterrupt:
                     run.item(platform, '本平台采集', 'cancelled', '教师已取消，已完成的文件和报告保留。')
                     raise
+                except BrowserStartError as error:
+                    run.item(platform,'浏览器启动','manual_required',str(error))
                 except Exception:
                     run.item(platform, '本平台采集', 'manual_required', '平台访问、登录或页面结构未通过检查。请在允许的网络中检查页面，再重跑对应平台或使用原手动导入。')
                 finally:
                     if context:
                         context.close()
-            browser.close()
+                    if browser: browser.close()
         run.finish()
         manual_count = sum(item['status'] in ('manual_required', 'failed') for item in run.data['items'])
         print(f'自动步骤已结束，待手动处理 {manual_count} 项。报告及清单位于 ' + str(run.folder), flush=True)

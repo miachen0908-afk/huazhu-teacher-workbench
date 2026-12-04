@@ -8,6 +8,7 @@ import threading
 
 from .adapters import PLATFORMS, clean_url
 from .browser_manager import BrowserManager
+from .browser_runtime import MODES, inventory, BrowserStartError
 from .adapters.chaoxing_statistics import StatisticsAwaiting
 from .tasks import EXPORTS, options_for, execute, NeedsLogin, JobCancelled
 from ..workspace import packed
@@ -55,6 +56,9 @@ class SyncService:
                 connection['statusLabel'] = STATUS_LABELS[connection['status']]
                 connection['downloads'] = db.execute('SELECT count(*) FROM platform_downloads WHERE platform=?',
                                                       (connection['platform'],)).fetchone()[0]
+                preference=db.execute('SELECT mode FROM platform_browser_preferences WHERE platform=?',(connection['platform'],)).fetchone()
+                connection['browser_mode']=preference[0] if preference else 'auto'
+                connection['browser_actual']=dict(self.manager.browser_choices.get(connection['platform'],{})) if self.manager else {}
             for task in tasks:
                 task['statusLabel'] = TASK_LABELS[task['status']]
                 task['logs'] = [dict(row) for row in db.execute(
@@ -64,7 +68,8 @@ class SyncService:
             from ..raw_materials import describe
             for item in downloads:
                 item.update(describe(db,item))
-        return {'connections': connections, 'tasks': tasks, 'downloads': downloads, 'exports': EXPORTS, 'stage': 'collection'}
+        return {'connections': connections, 'tasks': tasks, 'downloads': downloads, 'exports': EXPORTS, 'stage': 'collection',
+                'browsers':inventory()}
 
     def settings(self, data):
         platform = data['platform']
@@ -74,11 +79,20 @@ class SyncService:
         label = str(data.get('account_label', '')).strip()
         if len(url) > 1000 or len(label) > 80:
             raise ValueError('地址或账号备注过长。')
-        with self.ws.connect() as db:
-            if db.execute("SELECT 1 FROM sync_tasks WHERE platform=? AND status IN ('queued','running')", (platform,)).fetchone():
-                raise ValueError('请等待当前操作完成后修改连接设置。')
-            db.execute('''UPDATE platform_connections SET entry_url=?,account_label=?,status='disconnected',
-                updated_at=CURRENT_TIMESTAMP WHERE platform=?''', (url, label, platform))
+        with self.guard:
+            with self.ws.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                if db.execute("SELECT 1 FROM sync_tasks WHERE platform=? AND status IN ('queued','running')", (platform,)).fetchone():
+                    raise ValueError('请等待当前操作完成后修改连接设置。')
+                prior=db.execute('SELECT mode FROM platform_browser_preferences WHERE platform=?',(platform,)).fetchone()
+                old_mode=prior[0] if prior else 'auto'
+                mode=data.get('browser_mode',old_mode)
+                if mode not in MODES: raise ValueError('请选择有效的自动化浏览器。')
+                db.execute('INSERT INTO platform_browser_preferences VALUES(?,?) ON CONFLICT(platform) DO UPDATE SET mode=excluded.mode',(platform,mode))
+                db.execute('''UPDATE platform_connections SET entry_url=?,account_label=?,status='disconnected',
+                    updated_at=CURRENT_TIMESTAMP WHERE platform=?''', (url, label, platform))
+            if mode!=old_mode and self.thread and self.thread.is_alive():
+                self.commands.put(('browser-reset',platform))
         return self.overview()
 
     def submit(self, data):
@@ -143,6 +157,10 @@ class SyncService:
                     command = self.commands.get(timeout=.2)
                 except queue.Empty:
                     manager.pump()
+                    continue
+                if command[0]=='browser-reset':
+                    try: manager.disconnect(command[1])
+                    except Exception: pass
                     continue
                 task, platform, action, options = command
                 with self.ws.connect() as db:
@@ -215,10 +233,12 @@ class SyncService:
                     pass
                 except Exception as error:
                     # Do not store Playwright exception strings: they can contain credentials or signed URLs.
-                    if isinstance(error, (ImportError, ModuleNotFoundError)):
+                    if isinstance(error,BrowserStartError):
+                        message=str(error)
+                    elif isinstance(error, (ImportError, ModuleNotFoundError)):
                         message = '缺少 Playwright，请使用项目虚拟环境安装 requirements.txt 后重启工作台。'
                     elif 'Executable doesn' in str(error):
-                        message = '缺少自动化浏览器，请运行 python -m playwright install chromium。'
+                        message = '缺少自动化浏览器，请重新运行「安装依赖」，或选择已安装的 Chrome / Edge。'
                     elif type(error).__name__ == 'TimeoutError':
                         message = '页面加载超时，请检查校园网、代理设置或平台入口后重试。'
                     elif 'CERT' in str(error):

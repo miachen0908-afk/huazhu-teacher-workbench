@@ -101,6 +101,8 @@ class Workspace:
             projects = [dict(r) for r in db.execute('SELECT id,directory FROM projects ORDER BY id')]
             projects += [{'id':-r['offering_id'],'directory':r['directory']} for r in db.execute('SELECT offering_id,directory FROM course_material_documents GROUP BY offering_id,directory')]
             projects += [{'id':'raw-'+str(r['id']),'directory':r['directory']} for r in db.execute('SELECT id,directory FROM raw_material_roots')]
+            projects += [{'id':'cover-'+str(r['offering_id']),'directory':r['directory']} for r in db.execute('SELECT offering_id,directory FROM course_cover_samples')]
+            projects += [{'id':'exam-'+str(r['offering_id']),'directory':r['directory']} for r in db.execute('SELECT offering_id,directory FROM course_exam_samples')]
             copies = []
             targets = set()
             for project in projects:
@@ -138,7 +140,9 @@ class Workspace:
 
             db.executemany('UPDATE projects SET directory=? WHERE id=?', ((str(target), pid) for pid, _, target in copies if isinstance(pid,int) and pid>0))
             db.executemany('UPDATE course_material_documents SET directory=? WHERE offering_id=?', ((str(target), -pid) for pid, _, target in copies if isinstance(pid,int) and pid<0))
-            db.executemany('UPDATE raw_material_roots SET directory=? WHERE id=?', ((str(target), int(pid[4:])) for pid, _, target in copies if isinstance(pid,str)))
+            db.executemany('UPDATE raw_material_roots SET directory=? WHERE id=?', ((str(target), int(pid[4:])) for pid, _, target in copies if isinstance(pid,str) and pid.startswith('raw-')))
+            db.executemany('UPDATE course_cover_samples SET directory=? WHERE offering_id=?', ((str(target), int(pid[6:])) for pid, _, target in copies if isinstance(pid,str) and pid.startswith('cover-')))
+            db.executemany('UPDATE course_exam_samples SET directory=? WHERE offering_id=?', ((str(target), int(pid[5:])) for pid, _, target in copies if isinstance(pid,str) and pid.startswith('exam-')))
             db.execute('INSERT INTO archive_settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET directory=excluded.directory', (str(root),))
         return {'directory': str(root), 'copied': sum(isinstance(pid,int) and pid>0 for pid,_,_ in copies), 'sharedCopied':sum(isinstance(pid,int) and pid<0 for pid,_,_ in copies)}
 
