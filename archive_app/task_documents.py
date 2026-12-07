@@ -116,18 +116,22 @@ def word_text(path):
 
 def word_tables(path):
     for index, table in enumerate(word_body(path).iter(WORD + 'tbl'), 1):
-        rows = []
-        for row in table.findall(WORD + 'tr'):
-            before = row.find(f'{WORD}trPr/{WORD}gridBefore')
-            values = [''] * word_grid_count(before, 0)
-            for cell in row.findall(WORD + 'tc'):
-                span = cell.find(f'{WORD}tcPr/{WORD}gridSpan')
-                merge = cell.find(f'{WORD}tcPr/{WORD}vMerge')
-                value = '' if merge is not None and merge.get(WORD + 'val') != 'restart' else imports.clean(
-                    ' '.join(word_paragraph(paragraph) for paragraph in cell.findall(WORD + 'p')))
-                values.extend([value, *([''] * (word_grid_count(span, 1) - 1))])
-            rows.append(values)
-        yield f'表格 {index}', rows
+        yield f'表格 {index}', word_table_rows(table)
+
+
+def word_table_rows(table):
+    rows = []
+    for row in table.findall(WORD + 'tr'):
+        before = row.find(f'{WORD}trPr/{WORD}gridBefore')
+        values = [''] * word_grid_count(before, 0)
+        for cell in row.findall(WORD + 'tc'):
+            span = cell.find(f'{WORD}tcPr/{WORD}gridSpan')
+            merge = cell.find(f'{WORD}tcPr/{WORD}vMerge')
+            value = '' if merge is not None and merge.get(WORD + 'val') != 'restart' else imports.clean(
+                ' '.join(word_paragraph(paragraph) for paragraph in cell.findall(WORD + 'p')))
+            values.extend([value, *([''] * (word_grid_count(span, 1) - 1))])
+        rows.append(values)
+    return rows
 
 
 def word_grid_count(element, default):

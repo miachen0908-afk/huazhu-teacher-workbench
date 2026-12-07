@@ -21,7 +21,7 @@ KEYS = {'01': ('term', 'department', 'section', 'course', 'teacher'),
 
 def context(db, section):
     record = db.execute('''SELECT s.*,o.teacher,o.department,c.name course,t.name term,
-        (SELECT count(*) FROM enrollments e WHERE e.section_id=s.id) enrolled
+        (SELECT count(*) FROM enrollments e WHERE e.section_id=s.id AND e.identity_status='confirmed') enrolled
         FROM sections s JOIN offerings o ON o.id=s.offering_id JOIN courses c ON c.id=o.course_id
         JOIN terms t ON t.id=o.term_id WHERE s.id=?''', (section,)).fetchone()
     if not record:

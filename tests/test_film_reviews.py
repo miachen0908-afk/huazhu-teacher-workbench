@@ -1,0 +1,57 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from archive_app.film_reviews import level,rubric,save
+from archive_app.workspace import Workspace,packed
+from archive_app.rubrics import generic_rubric
+
+
+class FilmReviewTests(unittest.TestCase):
+    def test_preset_pool_and_boundaries(self):
+        config=rubric()
+        self.assertEqual([d['max'] for d in config['dimensions']],[35,25,25,15])
+        items=[item for d in config['dimensions'] for item in d['items']]
+        self.assertEqual(len(items),30)
+        self.assertEqual(sum(len(item['words']) for item in items),150)
+        for maximum,borders in [(35,[21,25,28,32]),(25,[15,18,20,23]),(15,[9,11,12,14])]:
+            for i,border in enumerate(borders):
+                self.assertEqual(level(border,maximum,config['levels']),3-i)
+                self.assertEqual(level(border-1,maximum,config['levels']),4-i)
+
+    def test_draft_confirmation_lock_and_history(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'clip.mp4';path.write_bytes(b'fixture')
+            ws=Workspace(Path(temp)/'data')
+            with ws.connect() as db:
+                db.executescript("INSERT INTO terms VALUES(1,'学期');INSERT INTO courses VALUES(1,'QA','影视灯光设计');INSERT INTO offerings(id,term_id,course_id) VALUES(1,1,1);")
+                db.execute("INSERT INTO tasks VALUES(1,1,'短片','期末作品','综合评分',?,'')",(packed(generic_rubric()),))
+                group=ws.group(db,1,'第一组','first')
+                db.execute("INSERT INTO work_files(id,task_id,group_id,path,name,kind,match,root) VALUES(1,1,?,?,'clip.mp4','视频','小组共享','')",(group,str(path)))
+            request={'task':1,'group':group,'video':1,'scores':[0,None,23,14],'labels':{'0-0':{'locked':1}}}
+            draft=save(ws,request)
+            self.assertIsNone(draft['official'])
+            self.assertIsNone(Workspace(ws.directory).review(1)['films'][0]['draft']['scores'][1])
+            request.update(revision=1,confirm=True)
+            with self.assertRaises(ValueError):save(ws,request)
+            request.update(scores=[30,21,23,14],manual='教师改写')
+            result=save(ws,request)
+            self.assertEqual(result['official']['total'],88)
+            self.assertEqual(result['official']['final'],'教师改写')
+            request.update(revision=2,confirm=False,scores=[35,21,23,14])
+            revised=save(ws,request)
+            self.assertEqual(revised['draft']['labels']['0-0']['grade'],1)
+            self.assertEqual(revised['official']['total'],88)
+            self.assertEqual(ws.review(1)['scores'],[])
+            with self.assertRaisesRegex(ValueError,'其他窗口'):save(ws,request)
+            with ws.connect() as db:
+                db.executescript("""INSERT INTO sections(id,offering_id,code,name) VALUES(1,1,'QA','甲班');
+                    INSERT INTO students VALUES(1,'001','学生');
+                    INSERT INTO enrollments(id,section_id,student_id) VALUES(1,1,1);""")
+                ws.set_member(db,1,group,1,True)
+            request={'student':1,'film_group':group,'film_revision':3,'film_adjustment':-10,'version':0}
+            score=ws.save_score(1,request)
+            self.assertEqual((score['score'],score['appraisal']),(78,'未交报告'))
+            score=ws.save_score(1,{**request,'film_adjustment':10,'version':score['revision']})
+            self.assertEqual(score['score'],98)
+            self.assertEqual(ws.review(1)['films'][0]['official']['total'],88)

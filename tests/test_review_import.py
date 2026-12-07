@@ -60,6 +60,32 @@ class ReviewImportTests(unittest.TestCase):
         self.assertTrue(all(row['available'] for row in data['files']))
         self.assertEqual(Path(pdf).read_bytes(), '01234562-个人报告.pdf'.encode())
 
+    def test_video_uses_folder_group_even_when_filename_contains_student_name(self):
+        first=self.group('第一组')
+        self.group('第二组')
+        path=self.file('第一组/第二组 刘同学.mp4')
+        row=self.action('work-selection-preview',paths=[path])['rows'][0]
+        self.assertEqual((row['group'],row['student'],row['status']),(first,None,'小组共享'))
+
+    def test_same_group_number_and_student_names_are_scoped_to_selected_class(self):
+        with self.ws.connect() as db:
+            db.execute("UPDATE students SET name='同名学生' WHERE id IN (1,2)")
+            first=self.ws.group(db,1,'第一组','class:1:第一组')
+            second=self.ws.group(db,1,'第一组','class:2:第一组')
+        for section,group,other in ((1,first,second),(2,second,first)):
+            video=self.file(f'班{section}/第一组/成片.mp4')
+            report=self.file(f'班{section}/第一组/同名学生.pdf')
+            rows=self.action('work-selection-preview',paths=[video,report],section=section)['rows']
+            self.assertEqual(rows[0]['group'],group)
+            self.assertEqual(rows[1]['student'],section)
+            wrong=dict(rows[0],group=other,edited=True)
+            with self.assertRaisesRegex(ValueError,'教学班'):
+                self.action('work-selection-confirm',rows=[wrong],section=section)
+            with self.assertRaisesRegex(ValueError,'班级已变化'):
+                self.action('work-selection-confirm',rows=rows,section=3-section)
+            self.action('work-selection-confirm',rows=rows,section=section)
+        self.assertEqual(len(self.ws.review(1)['files']),4)
+
     def test_duplicate_group_and_concurrent_manual_match(self):
         self.group('第一组 甲')
         other = self.group('第1组 乙')

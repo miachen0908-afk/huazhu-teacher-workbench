@@ -1,5 +1,6 @@
 import os
 import re
+import sqlite3
 from collections import Counter
 from pathlib import Path
 
@@ -11,6 +12,17 @@ from .workspace import group_number, match_student, matching_groups, packed, pat
 GROUP_HEADING = re.compile(r'(?:第\s*)?(?:[零一二三四五六七八九十两0-9]\s*)+组')
 MEMBER_SEPARATORS = re.compile(r'[,，、/|｜;；:：.。]+|\s{2,}')
 NAME_TOKEN = re.compile(r'[\u3400-\u9fff·]+')
+
+
+def section_groups(db,task,section):
+    if not db.execute('SELECT 1 FROM sections WHERE id=? AND offering_id=?',(section,task['offering_id'])).fetchone():
+        raise ValueError('请选择当前课程的教学班。')
+    return [dict(row) for row in db.execute("""SELECT g.* FROM work_groups g WHERE task_id=?
+        AND (identity NOT LIKE 'class:%' OR identity LIKE ?)
+        AND NOT EXISTS (SELECT 1 FROM group_members m JOIN enrollments e ON e.id=m.enrollment_id
+                        WHERE m.group_id=g.id AND e.section_id<>?)
+        AND (identity LIKE ? OR EXISTS(SELECT 1 FROM group_members m WHERE m.group_id=g.id))""",
+        (task['id'],f'class:{section}:%',section,f'class:{section}:%'))]
 
 
 def review_roster(ws, db, task):
@@ -28,11 +40,13 @@ def file_baseline(row):
 
 
 def file_candidate(path, kind, students, groups, memberships):
-    labels = [path.stem, *(parent.name for parent in path.parents)]
+    labels = [*(parent.name for parent in path.parents), path.stem] if kind=='视频' else [path.stem, *(parent.name for parent in path.parents)]
     label = next((label for label in labels if group_number(label) is not None or
                   any(clean(item['label']) == clean(label) for item in groups)), '')
     candidates = matching_groups(groups, label) if label else []
     group = candidates[0]['id'] if len(candidates) == 1 else None
+    if group and kind=='视频':
+        return group,None,'小组共享'
     student, method = match_student(students, Path(path.name), None, kind)
     if method == '待匹配' and path.parent.name != label:
         student, method = match_student(students, Path(path.parent.name, path.name), None, kind)
@@ -50,65 +64,158 @@ def file_candidate(path, kind, students, groups, memberships):
     return group, None, '待匹配' if method == '辅助材料' else method
 
 
-def work_selection(ws, data, commit=False):
-    values = data['rows'] if commit else data['paths']
-    if not isinstance(values, list) or not 0 < len(values) <= 200:
-        raise ValueError('请一次选择 1 至 200 个作品文件。')
-    candidates = {}
+def collect_work_paths(values):
+    """Read user-selected roots without following links or modifying the workspace."""
+    if not isinstance(values,list) or not values or any(not isinstance(v,str) or not v.strip().strip('"') for v in values):
+        raise ValueError('请选择作品文件或文件夹。')
+    found={};issues={};seen_directories=set()
+
+    def issue(kind,path,error=''):
+        entry=issues.setdefault(kind,{'kind':kind,'count':0,'examples':[]})
+        entry['count']+=1
+        if len(entry['examples'])<8:entry['examples'].append({'path':str(path),'error':str(error)})
+
+    def add(path,root):
+        if path.name.startswith(('.', '~$')):
+            issue('已跳过隐藏或临时文件',path);return
+        try:
+            if path.is_symlink():issue('已跳过符号链接',path);return
+            if not path.is_file():issue('文件不可读取',path);return
+            if path.suffix.lower() not in KINDS:issue('不支持的文件格式',path);return
+            # Verify access without loading large video files.
+            with path.open('rb') as stream:stream.read(1)
+            resolved=path.resolve(strict=True);key=os.path.normcase(str(resolved))
+            found.setdefault(key,(resolved,root.name+'/'+str(path.relative_to(root))))
+        except OSError as error:issue('文件不可读取',path,error)
+
     for value in values:
-        raw = value['path'] if commit else value
-        path = path_input(str(raw).strip().strip('"'))
-        if path.suffix.lower() not in KINDS or path.name.startswith(('.', '~$')):
-            raise ValueError(f'不支持的作品文件：{path.name}')
-        candidates.setdefault(os.path.normcase(str(path)), (path, value))
+        raw=Path(value.strip().strip('"')).expanduser().absolute()
+        if raw.name.startswith(('.', '~$')):issue('已跳过隐藏或临时文件',raw);continue
+        if raw.is_symlink():
+            issue('已跳过符号链接',raw);continue
+        try:
+            if raw.is_dir():
+                root=raw.resolve(strict=True)
+                discovered=False;visited=False
+                def walk_error(error):issue('目录不可读取',error.filename or root,error)
+                for current,dirs,names in os.walk(root,onerror=walk_error,followlinks=False):
+                    directory=Path(current);key=os.path.normcase(str(directory))
+                    if key in seen_directories:dirs[:]=[];continue
+                    visited=True
+                    seen_directories.add(key)
+                    allowed=[]
+                    for name in sorted(dirs):
+                        child=directory/name
+                        if name.startswith('.'):issue('已跳过隐藏或临时文件',child)
+                        elif child.is_symlink():issue('已跳过符号链接',child)
+                        else:allowed.append(name)
+                    dirs[:]=allowed
+                    for name in sorted(names):
+                        discovered=True;add(directory/name,root)
+                if not discovered and visited and not any(path.is_relative_to(root) for path,_ in found.values()):
+                    issue('目录内未发现文件',root)
+            else:add(raw,raw.parent)
+        except OSError as error:issue('目录不可读取',raw,error)
+    return list(found.values()),list(issues.values())
+
+
+def work_selection(ws,data,commit=False):
+    if commit:return work_selection_batch(ws,data,commit=True)
+    with ws.connect() as db:ws.task(db,data['task'])
+    found,warnings=collect_work_paths(data.get('paths'))
+    rows=[]
+    for offset in range(0,len(found),200):
+        chunk=found[offset:offset+200]
+        result=work_selection_batch(ws,{'task':data['task'],'paths':[str(p) for p,_ in chunk],'partial':True,'section':data.get('section')})
+        relative={str(p):label for p,label in chunk}
+        rows.extend({**r,'relative':relative[r['path']]} for r in result['rows'])
+        if result['failed']:
+            warnings.append({'kind':'文件读取失败','count':len(result['failed']),'examples':result['failed'][:8]})
+    return {'rows':rows,'warnings':warnings,'discovered':len(found)}
+
+
+def work_selection_batch(ws,data,commit=False):
+    values=data.get('rows') if commit else data.get('paths')
+    if not isinstance(values,list) or not 0<len(values)<=200:
+        raise ValueError('每批请提交 1 至 200 个作品文件。')
+    partial=data.get('partial') is True
+    candidates={};failed=[]
+    for value in values:
+        raw=value.get('path','') if commit and isinstance(value,dict) else value
+        try:
+            path=path_input(str(raw).strip().strip('"'))
+            if path.suffix.lower() not in KINDS or path.name.startswith(('.', '~$')):
+                raise ValueError(f'不支持的作品文件：{path.name}')
+            candidates.setdefault(os.path.normcase(str(path)),(path,value))
+        except (ValueError,OSError) as error:
+            if not partial:raise
+            failed.append({'path':str(raw),'error':str(error)})
 
     with ws.connect() as db:
-        if commit:
-            db.execute('BEGIN IMMEDIATE')
-        task = ws.task(db, data['task'])
-        students, groups, memberships = review_roster(ws, db, task)
-        preview = []
-        changed = False
-        for path, value in candidates.values():
-            current = db.execute('SELECT * FROM work_files WHERE task_id=? AND path=?',
-                                 (task['id'], str(path))).fetchone()
-            baseline = file_baseline(current)
-            kind = '分工表' if re.search('分工|成员表', path.stem) else KINDS[path.suffix.lower()]
-            if current and (current['manual'] or current['group_id'] or current['enrollment_id']):
-                group, student, method = current['group_id'], current['enrollment_id'], current['match']
-            else:
-                group, student, method = file_candidate(path, kind, students, groups, memberships)
-            if not commit:
-                preview.append(dict(path=str(path), name=path.name, kind=kind, group=group, student=student,
-                                    status=method, baseline=baseline))
-                continue
-
-            if baseline != value.get('baseline'):
-                raise ValueError(f'{path.name} 的关联已变化，请重新预览。')
-            edited = value.get('edited') is True
-            if edited:
-                group, student = value.get('group'), value.get('student')
-                method = '手动关联学生' if student else ('手动关联小组' if group else '待匹配（已手动清空）')
-            elif (group, student) != (value.get('group'), value.get('student')):
-                raise ValueError(f'{path.name} 的推荐关联已变化，请重新预览。')
-            if edited or not current:
-                ws.validate_target(db, task, group, student)
-                if group and student and memberships.get(student) not in (None, group):
-                    raise ValueError(f'{path.name} 所选学生已在其他小组，请调整文件的关联对象。')
-            if current and current['available'] and not edited:
-                if (group, student, method) == (current['group_id'], current['enrollment_id'], current['match']):
+        if commit:db.execute('BEGIN IMMEDIATE')
+        task=ws.task(db,data['task'])
+        students,groups,memberships=review_roster(ws,db,task)
+        section=data.get('section')
+        if section is not None:
+            groups=section_groups(db,task,section)
+            students=[person for person in students if person['section_id']==section]
+        allowed_groups={group['id'] for group in groups}
+        allowed_students={person['id'] for person in students}
+        preview=[];saved=[];changed=False
+        for path,value in candidates.values():
+            try:
+                if commit:db.execute('SAVEPOINT work_item')
+                current=db.execute('SELECT * FROM work_files WHERE task_id=? AND path=?',(task['id'],str(path))).fetchone()
+                baseline=file_baseline(current)
+                kind='分工表' if re.search('分工|成员表',path.stem) else KINDS[path.suffix.lower()]
+                if current and (current['manual'] or (kind!='视频' and (current['group_id'] or current['enrollment_id']))):
+                    group,student,method=current['group_id'],current['enrollment_id'],current['match']
+                else:group,student,method=file_candidate(path,kind,students,groups,memberships)
+                wrong_class=current and (
+                    (current['group_id'] is not None and current['group_id'] not in allowed_groups) or
+                    (current['enrollment_id'] is not None and current['enrollment_id'] not in allowed_students))
+                if section is not None and (wrong_class or (group is not None and group not in allowed_groups) or (student is not None and student not in allowed_students)):
+                    group,student,method=None,None,'原关联班级冲突，待核对'
+                if not commit:
+                    preview.append(dict(path=str(path),name=path.name,kind=kind,group=group,student=student,status=method,baseline=baseline,section=section))
                     continue
-            metadata = (video_metadata(path) if kind == '视频' else {}) | {'bytes': path.stat().st_size}
-            db.execute('''INSERT INTO work_files(task_id,group_id,enrollment_id,path,name,kind,match,manual,root,metadata)
-                VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id,path) DO UPDATE SET group_id=excluded.group_id,
-                enrollment_id=excluded.enrollment_id,kind=excluded.kind,match=excluded.match,manual=excluded.manual,
-                available=1,metadata=excluded.metadata''',
-                       (task['id'], group, student, str(path), path.name, kind, method,
-                        int(edited or bool(current and current['manual'])), '', packed(metadata)))
-            changed = True
-        if changed:
-            ws.mark_duplicates(db, task['id'])
-        return {'files': len(candidates)} if commit else {'rows': preview}
+                if baseline!=value.get('baseline'):raise ValueError(f'{path.name} 的关联已变化，请重新预览。')
+                if section is not None and value.get('section')!=section:
+                    raise ValueError('预览班级已变化，请重新读取。')
+                edited=value.get('edited') is True
+                if section is not None:
+                    if value.get('group') is not None and value['group'] not in allowed_groups or value.get('student') is not None and value['student'] not in allowed_students:
+                        raise ValueError('作品只能关联所选教学班的小组或学生。')
+                    if method=='原关联班级冲突，待核对' and not edited:
+                        raise ValueError('原关联班级冲突，请明确选择新关联。')
+                if edited:
+                    group,student=value.get('group'),value.get('student')
+                    method='手动关联学生' if student else ('手动关联小组' if group else '待匹配（已手动清空）')
+                    if value.get('automatic_group') and group and kind=='视频' and not student:
+                        method='小组共享'
+                elif (group,student)!=(value.get('group'),value.get('student')):
+                    raise ValueError(f'{path.name} 的推荐关联已变化，请重新预览。')
+                if edited or not current:
+                    ws.validate_target(db,task,group,student)
+                    if group and student and memberships.get(student) not in (None,group):
+                        raise ValueError(f'{path.name} 所选学生已在其他小组，请调整文件的关联对象。')
+                if not (current and current['available'] and not edited and (group,student,method)==(current['group_id'],current['enrollment_id'],current['match'])):
+                    metadata=(video_metadata(path) if kind=='视频' else {})|{'bytes':path.stat().st_size}
+                    db.execute('''INSERT INTO work_files(task_id,group_id,enrollment_id,path,name,kind,match,manual,root,metadata)
+                        VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id,path) DO UPDATE SET group_id=excluded.group_id,
+                        enrollment_id=excluded.enrollment_id,kind=excluded.kind,match=excluded.match,manual=excluded.manual,
+                        available=1,metadata=excluded.metadata''',
+                        (task['id'],group,student,str(path),path.name,kind,method,int((edited and not value.get('automatic_group')) or bool(current and current['manual'])),'',packed(metadata)))
+                    changed=True
+                db.execute('RELEASE work_item');saved.append(str(path))
+            except (ValueError,OSError,sqlite3.IntegrityError) as error:
+                if commit:db.execute('ROLLBACK TO work_item');db.execute('RELEASE work_item')
+                if not partial:raise
+                failed.append({'path':str(path),'error':str(error)})
+        if changed:ws.mark_duplicates(db,task['id'])
+        if commit:
+            return {'files':len(saved),'saved':saved,'failed':failed} if partial else {'files':len(saved)}
+        return {'rows':preview,'failed':failed}
 
 
 def recognize_group_rows(text, students):

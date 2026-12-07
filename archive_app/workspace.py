@@ -72,6 +72,8 @@ class Workspace:
         with self.connect() as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript(Path(__file__).with_name('schema.sql').read_text())
+        from .student_identity import migrate
+        migrate(self.database)
 
     @contextmanager
     def connect(self):
@@ -257,7 +259,7 @@ class Workspace:
             for offering in offerings:
                 offering['plan'] = json.loads(offering['plan'] or '{}')
                 offering['sections'] = [decoded(row, 'admin_classes') for row in db.execute('''SELECT s.*,p.id project_id,p.directory,
-                    (SELECT count(*) FROM enrollments e WHERE e.section_id=s.id) enrolled,
+                    (SELECT count(*) FROM enrollments e WHERE e.section_id=s.id AND e.identity_status='confirmed') enrolled,
                     (SELECT count(DISTINCT x.enrollment_id) FROM scores x JOIN enrollments e ON e.id=x.enrollment_id
                      JOIN tasks t ON t.id=x.task_id WHERE e.section_id=s.id AND t.kind='期末作品') graded
                     FROM sections s LEFT JOIN projects p ON p.section_id=s.id
@@ -334,13 +336,21 @@ class Workspace:
             groups = [dict(row) for row in db.execute('SELECT * FROM work_groups WHERE task_id=?', (task_id,))]
             groups.sort(key=lambda g: (group_number(g['label']) or 999, g['label']))
             for group in groups:
+                identity=group['identity'].split(':',2)
+                group['section_id']=int(identity[1]) if identity[0]=='class' and len(identity)>1 and identity[1].isdigit() else None
                 group['members'] = [dict(row) for row in db.execute('SELECT enrollment_id,expected FROM group_members WHERE group_id=?', (group['id'],))]
                 group['issues'] = [dict(row) for row in db.execute('SELECT identifier,reason FROM group_issues WHERE group_id=?', (group['id'],))]
             files = [decoded(row, 'metadata') for row in db.execute('SELECT * FROM work_files WHERE task_id=? ORDER BY name,id', (task_id,))]
             for file in files:
                 file['available'] = bool(file['available'] and Path(file['path']).is_file())
-            scores = [decoded(row, 'parts', 'rubric') for row in db.execute('SELECT * FROM scores WHERE task_id=?', (task_id,))]
-        return {'task': task, 'students': students, 'groups': groups, 'files': files, 'scores': scores}
+            scores = [decoded(row, 'parts', 'rubric') for row in db.execute('SELECT scores.*,(SELECT max(id) FROM score_history WHERE score_id=scores.id) revision FROM scores WHERE task_id=?', (task_id,))]
+            from .film_reviews import records,rubric
+            films=records(db,task_id)
+            film_rubric=task['rubric'].get('film') or rubric()
+            reports = [self.report_record(row) for row in db.execute(
+                'SELECT * FROM individual_report_reviews WHERE task_id=?', (task_id,))]
+        return {'task': task, 'students': students, 'groups': groups, 'files': files, 'scores': scores,
+                'films': films, 'filmRubric': film_rubric, 'reports': reports}
 
     def group(self, db, task, label, identity):
         return db.execute('''INSERT INTO work_groups(task_id,label,identity) VALUES(?,?,?)
@@ -490,6 +500,28 @@ class Workspace:
             db.execute('BEGIN IMMEDIATE')
             task = self.task(db, task_id)
             self.validate_target(db, task, group, enrollment)
+            if 'version' in data:
+                latest=db.execute("""SELECT MAX(h.id) FROM scores s JOIN score_history h ON h.score_id=s.id
+                    WHERE s.task_id=? AND s.group_id IS ? AND s.enrollment_id IS ?""",(task_id,group,enrollment)).fetchone()[0]
+                if (latest or 0)!=data['version']:
+                    raise ValueError('评分已在其他窗口修改，请核对最新评分。')
+            if 'film_adjustment' in data:
+                adjustment = data['film_adjustment']
+                if task['kind'] != '期末作品' or enrollment is None or type(adjustment) is not int or not -10 <= adjustment <= 10:
+                    raise ValueError('个人报告调节分须为 −10 到 +10 的整数。')
+                film = db.execute("""SELECT f.group_id,f.official,f.revision
+                    FROM group_film_reviews f JOIN group_members m ON m.group_id=f.group_id
+                    WHERE f.task_id=? AND m.enrollment_id=? AND f.official IS NOT NULL""",
+                    (task_id,enrollment)).fetchone()
+                if not film or film['group_id'] != data.get('film_group') or film['revision'] != data.get('film_revision'):
+                    raise ValueError('小组成片成绩已变化，请刷新后核对。')
+                official = json.loads(film['official'])
+                base = float(official['total']) * 100 / official['rubric']['max']
+                total = max(0,min(100,round(base+adjustment,2)))
+                snapshot_task = {**task, 'rubric':{**task['rubric'], 'max':100, 'film_adjustment':{
+                    'points':adjustment,'base':base,'group':film['group_id'],'revision':film['revision']}}}
+                return self.record_score(db,snapshot_task,enrollment,None,total,[],
+                                         '未交报告' if adjustment == -10 else '',data.get('note','').strip())
             if data.get('keep_imported_total'):
                 current = db.execute('SELECT * FROM scores WHERE task_id=? AND enrollment_id=?',
                                      (task_id, enrollment)).fetchone()
@@ -505,22 +537,71 @@ class Workspace:
             total, parts, appraisal = rubrics.grade(task, data, group is not None)
             return self.record_score(db, task, enrollment, group, total, parts, appraisal, data.get('note', '').strip())
 
+    @staticmethod
+    def report_record(row):
+        return {**json.loads(row['snapshot']), 'enrollment_id': row['enrollment_id'],
+                'revision': row['revision'], 'saved_at': row['saved_at']}
+
+    def save_report(self, data):
+        task_id, enrollment = data['task'], data['student']
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            task = self.task(db, task_id)
+            if task['kind'] != '期末作品' or type(enrollment) is not int:
+                raise ValueError('请选择期末任务中的学生。')
+            self.validate_target(db, task, None, enrollment)
+            prior = db.execute(
+                'SELECT * FROM individual_report_reviews WHERE task_id=? AND enrollment_id=?',
+                (task_id, enrollment)).fetchone()
+            revision = prior['revision'] if prior else 0
+            if revision != data.get('version', 0):
+                raise ValueError('报告评分已在其他窗口更新，请刷新后核对。')
+            config = json.loads(prior['snapshot'])['config'] if prior else task['rubric'].get('report')
+            if not config:
+                raise ValueError('请先在课程管理设置个人创作报告评分标准。')
+            if config.get('revision', 0) != data.get('config_revision'):
+                raise ValueError('报告评分标准已更新，请刷新后核对。')
+            levels = [{**level, 'words': []} for level in config['levels']]
+            dimensions = [
+                {'name': dimension['name'], 'max': dimension['max'], 'scope': '个人',
+                 'words': [[item['words'][i] for item in dimension['items']] for i in range(len(levels))]}
+                for dimension in config['dimensions']
+            ]
+            rubric = {'max': config['max'], 'levels': levels, 'dimensions': dimensions, 'mode': '分项评分'}
+            if any(type(value) is not int for value in data.get('parts', [])):
+                raise ValueError('个人报告各维度须填写整数分数。')
+            total, parts, appraisal = rubrics.grade({'mode': '分项评分', 'rubric': rubric}, data)
+            snapshot = {'score': total, 'parts': parts, 'appraisal': appraisal,
+                        'teacher_note': data.get('note', '').strip(), 'rubric': rubric, 'config': config}
+            encoded = packed(snapshot)
+            if prior and prior['snapshot'] == encoded:
+                return self.report_record(prior)
+            row = db.execute('''INSERT INTO individual_report_reviews(task_id,enrollment_id,snapshot,revision)
+                VALUES(?,?,?,?) ON CONFLICT(task_id,enrollment_id) DO UPDATE SET
+                snapshot=excluded.snapshot,revision=excluded.revision,saved_at=CURRENT_TIMESTAMP RETURNING *''',
+                (task_id, enrollment, encoded, revision + 1)).fetchone()
+            return self.report_record(row)
+
     def record_score(self, db, task, enrollment, group, total, parts, appraisal, note='', *, total_only=False):
         snapshot_rubric = {**task['rubric'], 'mode': task['mode']}
         if total_only:
             snapshot_rubric['total_only'] = True
         values = (total, packed(parts), appraisal, note, packed(snapshot_rubric))
         key = (task['id'], group, enrollment)
-        row = db.execute('SELECT id FROM scores WHERE task_id=? AND group_id IS ? AND enrollment_id IS ?', key).fetchone()
+        row = db.execute('SELECT * FROM scores WHERE task_id=? AND group_id IS ? AND enrollment_id IS ?', key).fetchone()
         if row:
             score_id = row['id']
+            if tuple(row[k] for k in ('score','parts','appraisal','teacher_note','rubric'))==values:
+                result=decoded(row,'parts','rubric')
+                result['revision']=db.execute('SELECT MAX(id) FROM score_history WHERE score_id=?',(score_id,)).fetchone()[0]
+                return result
             db.execute('UPDATE scores SET score=?,parts=?,appraisal=?,teacher_note=?,rubric=?,saved_at=CURRENT_TIMESTAMP WHERE id=?',
                        (*values, score_id))
         else:
             score_id = db.execute('''INSERT INTO scores(task_id,group_id,enrollment_id,score,parts,appraisal,teacher_note,rubric)
                 VALUES(?,?,?,?,?,?,?,?) RETURNING id''', (*key, *values)).fetchone()[0]
         snapshot = decoded(db.execute('SELECT * FROM scores WHERE id=?', (score_id,)).fetchone(), 'parts', 'rubric')
-        db.execute('INSERT INTO score_history(score_id,snapshot) VALUES(?,?)', (score_id, packed(snapshot)))
+        snapshot['revision']=db.execute('INSERT INTO score_history(score_id,snapshot) VALUES(?,?)', (score_id, packed(snapshot))).lastrowid
         return snapshot
 
 
@@ -535,14 +616,14 @@ def match_student(students, relative, group, kind):
     numeric_tokens = re.findall(r'\d+', text)
     numbers = [token for token in numeric_tokens if len(token) >= 7]
     candidates = [s for s in students if s['number'] in numeric_tokens]
-    named = [s for s in students if s['name'] in text]
+    named = [s for s in students if s['name'] and s['name'] in text]
     if len(candidates) > 1:
         return None, '多个学号候选'
     if candidates:
         if named and candidates[0] not in named:
             return None, '学号与姓名冲突'
         return candidates[0]['id'], '学号匹配'
-    if numbers and any(len(number) in {len(s['number']) for s in students} for number in numbers):
+    if numbers and any(len(number) in {len(s['number']) for s in students if s['number']} for number in numbers):
         return None, '学号未匹配，待确认'
     if len(named) == 1 and not numbers:
         return named[0]['id'], '姓名匹配'

@@ -21,7 +21,7 @@ const paths = {
 };
 const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${paths[name] || paths.file}</svg>`;
 const nav = {home:['归档工作台','home'],platforms:['平台同步','upload'],courses:['课程管理','courses'],review:['作品评阅','review'],
-  grades:['成绩计算','check'],academic:['教务系统','file'],sources:['资料与模板','folder']};
+  grades:['成绩计算','check'],academic:['教务系统','file'],sources:['资料与模板','folder'],settings:['设置','check']};
 const reviewPages={'review-final':'期末作品','review-assignments':'平时作业'};
 const gradePages={'grade-attendance':'考勤表','grade-process':'过程性成绩','grade-entry':'成绩录入粘贴'};
 const academicPages={'academic-entry':'成绩录入粘贴','academic-quality':'课程考核质量分析'};
@@ -118,13 +118,14 @@ async function loadReview(task=state.task, reset=false){
   }
   state.review=data;
   if(reset){
+    if(!filmDraft?.dirty&&!filmRequest)filmDraft=null;
     state.file=0;
     state.draft=null;
     const students=data?.students.filter(s=>!state.section||s.section_id===state.section)||[];
     const ids=new Set(students.map(s=>s.id));
-    const group=data?.groups.find(g=>!state.section||g.members.some(m=>ids.has(m.enrollment_id)));
+    const group=data?.groups.find(g=>!state.section||g.section_id===state.section||g.members.some(m=>ids.has(m.enrollment_id)));
     state.group=group?.id || 0;
-    state.student=group?.members.find(m=>ids.has(m.enrollment_id))?.enrollment_id || (group ? 0 : students[0]?.id || 0);
+    state.student=group?0:students[0]?.id||0;
   }
 }
 async function navigate(page, {course=0,project=0,gradeSection=0}={}){
@@ -149,18 +150,18 @@ function draw(){
   const groups={review:[reviewPages,['review','file']],grades:[gradePages,['calendar','check','file']],
     academic:[academicPages,['file','check']]};
   const navigation=Object.entries(nav).map(([key,[label,glyph]])=>{
-    if(!groups[key]) return navButton(key,label,glyph);
+    if(!groups[key]) return navButton(key,key==='settings'&&appSettings?.release?.newer?label+' · 有更新':label,glyph);
     const [children,glyphs]=groups[key];
     const items=Object.entries(children);
     return navButton(items[0][0],label,glyph,Object.hasOwn(children,state.page),true)+
       `<div class="nav-sub" aria-label="${label}分类">${items.map(([id,name],i)=>navButton(id,name,glyphs[i])).join('')}</div>`;
   }).join('');
-  $('#sidebar').innerHTML=`<div class="brand"><span class="logo">${icon('logo')}</span><div class="brand-info"><strong>华珠教师归档工作台</strong><small>V1.0</small></div></div><nav class="nav" aria-label="主要导航">${navigation}</nav><div class="sidebar-foot"><span class="online"></span><span>本地运行 · 数据已连接</span></div>`;
+  $('#sidebar').innerHTML=`<div class="brand"><span class="logo">${icon('logo')}</span><div class="brand-info"><strong>华珠教师归档工作台</strong><small>${safe(appSettings?.version?'V'+appSettings.version:'本地版')}</small></div></div><nav class="nav" aria-label="主要导航">${navigation}</nav><div class="sidebar-foot"><span class="online"></span><span>本地运行 · 数据已连接</span></div>`;
   const terms=[...new Set(state.overview.offerings.map(o=>o.term))];
   const pageLabel=isReviewPage(state.page)?`作品评阅 / ${reviewPages[state.page]}`:isGradeSubpage(state.page)?`成绩计算 / ${gradePages[state.page]}`:isAcademicPage(state.page)?`教务系统 / ${academicPages[state.page]}`:nav[state.page][0];
   $('#topbar').innerHTML=`<div class="crumb"><span>工作台</span>${icon('chevron')}<strong>${pageLabel}${state.project?' / 归档详情':''}</strong></div>${terms.length?`<label class="top-term">${icon('calendar')}<select id="term" aria-label="切换学期">${terms.map(term=>option(term,term,state.term)).join('')}</select></label>`:''}`;
   main.className=state.page==='review-final'?'review-page':'';
-  const pages={home:state.project?projectPage:homePage,courses:coursesPage,sources:sourcesPage,platforms:platformsPage,
+  const pages={home:state.project?projectPage:homePage,courses:coursesPage,sources:sourcesPage,platforms:platformsPage,settings:settingsPage,
     'academic-entry':academicPage,'academic-quality':academicQualityPage,
     'review-final':reviewPage,'review-assignments':assignmentsPage};
   main.innerHTML=isGradeSubpage(state.page)?gradesPage():pages[state.page]();
@@ -374,7 +375,7 @@ function coursesPage(){
     `<div class="course-layout"><section class="panel">${header('本学期课程')}<div>${courses.map(o=>`<button class="list-button ${o.id===course.id?'active':''}" data-action="choose-course" data-id="${o.id}"><span><strong>${safe(o.name)}</strong><small>${safe(o.code)} · ${o.sections.length} 个教学班</small></span>${icon('chevron')}</button>`).join('')}</div></section><div>`+
     `<section class="panel">${header(course.name,`${course.code} · ${[course.teacher,course.department,course.assessment].filter(Boolean).join(' · ')}`,`<div class="actions">${btn('批量填写班级材料','material-batch',{className:'small',glyph:'file',data:`data-id="${course.id}"`})}${btn('去评阅','review-course',{className:'small',glyph:'review',data:`data-id="${course.id}"`})}</div>`)}<div class="table-wrap"><table><thead><tr><th>教学班</th><th>实际 / 课表</th><th>操作</th></tr></thead><tbody>${course.sections.map(s=>`<tr><td><span class="row-title">${safe(s.code)}</span><span class="row-sub">${safe(s.name)}</span></td><td>${s.enrolled} / ${s.expected??'—'}${s.expected!==null && s.enrolled!==s.expected?'<span class="row-sub">待核对</span>':''}</td><td><div class="actions">${btn('查看名单','roster-show',{className:'small',data:`data-id="${s.id}"`})}${btn('导入','roster',{className:'small',data:`data-id="${s.id}"`})}${btn('计算成绩','grade-section',{className:'small',data:`data-id="${s.id}"`})}</div></td></tr>`).join('')}</tbody></table></div></section>`+
     `<section class="panel">${header('课程考核方案',plan.method || '待设置考核方式',btn('编辑方案','plan',{className:'small'}))}<div class="panel-body"><div class="details-grid"><div><span>过程成绩</span><b>${weight(plan.process)}</b></div><div><span>期末成绩</span><b>${weight(plan.final)}</b></div><div><span>考勤 / 作业 / 课堂表现</span><b>${[plan.attendance,plan.assignments,plan.participation].map(weight).join(' / ')}</b></div><div><span>方案依据</span><b>${course.plan_source?'已登记':'—'}</b></div></div>${plan.notes?`<p class="subtle section-gap">${safe(plan.notes)}</p>`:''}</div></section>`+
-    `<section class="panel">${header('考核任务与评分标准','平时作业和期末作品分别保存规则和成绩。',`<div class="actions">${btn('新建任务','task-edit',{className:'small',glyph:'plus'})}${btn('导入文档并识别','task-document',{className:'small primary',glyph:'upload'})}</div>`)}${course.tasks.length?`<div class="table-wrap"><table><thead><tr><th>任务</th><th>评分方式</th><th>操作</th></tr></thead><tbody>${course.tasks.map(t=>`<tr><td><span class="row-title">${safe(t.title)}</span><span class="row-sub">${safe(t.kind)}${t.document_name?` · ${safe(t.document_name)}`:''}</span></td><td>${safe(t.mode)}<span class="row-sub">${t.rubric.levels.length} 个等级 · ${t.rubric.dimensions.length} 个维度</span></td><td><div class="actions">${btn('编辑评分标准','task-edit',{className:'small',data:`data-id="${t.id}"`})}${btn(t.kind==='平时作业'?'查看点评表':'前往评阅','task-review',{className:'small',data:`data-id="${t.id}"`})}</div></td></tr>`).join('')}</tbody></table></div>`:empty('暂无考核任务。')}</section></div></div>`;
+    `<section class="panel">${header('考核任务与评分标准','平时作业和期末作品分别保存规则和成绩。',`<div class="actions">${btn('新建任务','task-edit',{className:'small',glyph:'plus'})}</div>`)}${course.tasks.length?`<div class="table-wrap"><table><thead><tr><th>任务</th><th>评分方式</th><th>操作</th></tr></thead><tbody>${course.tasks.map(t=>`<tr><td><span class="row-title">${safe(t.title)}</span><span class="row-sub">${safe(t.kind)}${t.document_name?` · ${safe(t.document_name)}`:''}</span></td><td>${safe(t.mode)}<span class="row-sub">${t.rubric.levels.length} 个等级 · ${t.rubric.dimensions.length} 个维度</span>${t.kind==='期末作品'?`<span class="row-sub">${[t.rubric.film&&'已设置成片标准',t.rubric.report&&'已设置报告标准'].filter(Boolean).join(' · ')||'可设置成片和报告标准'}</span>`:''} </td><td><div class="actions">${btn('编辑评分标准','task-edit',{className:'small',data:`data-id="${t.id}"`})}${btn(t.kind==='平时作业'?'查看点评表':'前往评阅','task-review',{className:'small',data:`data-id="${t.id}"`})}</div></td></tr>`).join('')}</tbody></table></div>`:empty('暂无考核任务。')}</section></div></div>`;
 }
 const processColumns=[['attendance','课堂参与'],['assignments','平时作业'],['participation','课堂表现']];
 const gradeValue=value=>value==null?'—':natural(value);
@@ -610,6 +611,15 @@ function editQuality(){
     <textarea id="quality-${paragraph.key}" name="${paragraph.key}" rows="4">${safe(paragraph.text)}</textarea></div>`).join('');
   showDialog('编辑分析表',form('quality-report-text',`<p class="subtle">${safe(report.section.code+' · '+report.section.name)}。成绩统计随汇总表更新，手改的段落保存后用于预览和导出。</p>${fields}`,'保存修改'),true);
 }
+let appSettings=null;
+function settingsPage(){
+ if(!appSettings){api('app-settings',{}).then(data=>{appSettings=data;if(state.page==='settings')draw();}).catch(e=>message(e.message,true));return title('设置','正在读取更新和备份设置…');}
+ const d=appSettings;
+ return title('设置','版本更新、自动备份与新版安装')+`<section class="panel">${header('版本更新','当前版本 '+d.version,btn('检查更新','settings-check',{className:'primary'}))}<div class="panel-body"><p>发布来源：${safe(d.repository)}</p><p>${safe(d.check_error|| (d.release?.newer?'发现新版 '+d.release.version:'尚未发现更新版本'))}</p>${d.release?`<p>${safe(d.release.notes)}</p>`:''}<p class="subtle">更新代码不会自动通知用户；发布正式 GitHub Release 后，支持更新检查的客户端联网时会提示。</p></div></section><section class="panel"><div class="panel-body">${form('app-settings-save',`<label><input type="checkbox" name="auto_check" ${d.auto_check?'checked':''}> 自动检查更新（启动后及使用期间每六小时）</label><br><label><input type="checkbox" name="auto_backup" ${d.auto_backup?'checked':''}> 启动后每天自动备份一次</label>`,'保存设置').replace(btn('取消','close'),'')}<p>数据位置：${safe(d.data_directory)}</p><p>备份位置：${safe(d.backup_directory)}</p><p>${safe(d.backup_scope)}</p><p>最近备份：${safe(d.last_backup?.time||'暂无')}${d.backup_error?' · '+safe(d.backup_error):''}</p><div class="actions">${btn('立即备份','settings-backup')}${btn('安装新版','settings-install')}</div><p class="subtle">安装新版会先备份，再打开官方发布页下载。当前为源码版本，需要解压并启动新版；请保留旧程序及运行数据，暂不自动替换安装。</p></div></section>`;
+}
+async function automaticUpdateNotice(){
+ try{appSettings=await api('app-settings-check',{force:false});const versionLabel=$('.brand-info small');if(versionLabel)versionLabel.textContent='V'+appSettings.version;if(appSettings.release?.newer){const label=$('[data-page="settings"] span');if(label)label.textContent='设置 · 有更新';message('发现新版 '+appSettings.release.version+'，请到设置查看更新');}}catch{}
+}
 function sourcesPage(){
   const sources=state.overview.sources;
   return title('资料与模板','查看课表、学习通数据、作品目录、考核试卷和学校模板的本地来源。',btn('登记本地资料','source',{className:'primary',glyph:'plus'}))+
@@ -640,7 +650,7 @@ function fileFlags(file){
 function mediaView(file, source=false){
   const url=`/api/${source?'source-file':'media'}/${file.id}`;
   const suffix=file.name.split('.').at(-1).toLowerCase();
-  if(['mp4','m4v','mov','webm','avi','mkv'].includes(suffix)) return `<video controls playsinline preload="metadata" src="${url}"></video><div class="callout warn small" id="video-error" hidden>浏览器无法解码此视频。可通过上方的原件链接查看。</div>`;
+  if(['mp4','m4v','mov','webm','avi','mkv'].includes(suffix)) return `<video controls playsinline preload="metadata" src="${url}"></video><div class="callout warn small" id="video-error" hidden>浏览器无法解码此视频。可打开原件位置，用本机播放器播放。</div>`;
   if(['pdf','doc','docx'].includes(suffix)) return `<div class="document-view" data-document="${url}" data-title="${safe(file.name)}"><p class="empty">正在加载文档…</p></div>`;
   if(suffix==='txt') return `<iframe title="${safe(file.name)}" src="${url}"></iframe>`;
   if(['png','jpeg','jpg','webp'].includes(suffix)) return `<img alt="${safe(file.name)}" src="${url}">`;
@@ -717,41 +727,174 @@ function assignmentsPage(){
     ${students.length?'':empty(section?'该教学班暂无学生名单。':'该课程暂无教学班。')}
   </form>`;
 }
+let filmDraft=null,filmTimer,filmRequest;
+const filmVideos=g=>state.review.files.filter(f=>f.group_id===g.id&&!f.enrollment_id&&f.kind==='视频'&&f.available);
+function filmStatus(g){
+  const record=state.review.films.find(r=>r.group_id===g.id);
+  return !filmVideos(g).length?'异常':record?.draft?'评阅中':record?.official?'已完成':'待评阅';
+}
+function filmGroups(){
+  return state.review.groups.filter(g=>!state.section||g.section_id===state.section||g.members.some(m=>
+    state.review.students.some(s=>s.id===m.enrollment_id&&s.section_id===state.section)));
+}
+function filmLevel(score,max,config){
+  return config.levels.findIndex(level=>score*100>=level.min*max);
+}
+function filmText(d){
+  return d.config.dimensions.map((dim,i)=>dim.items.filter(item=>Object.hasOwn(d.labels,item.id)&&d.scores[i]!==null)
+    .map(item=>item.words[d.labels[item.id].locked??filmLevel(d.scores[i],dim.max,d.config)]).join('，')).filter(Boolean).join('；');
+}
+function filmPanel(){
+  const d=filmDraft,c=d.config;
+  const complete=d.scores.every(score=>score!==null),total=d.scores.reduce((sum,v)=>sum+(v??0),0);
+  const text=filmText(d),generated=(text?text+'。':'')+d.note;
+  return `<div class="film-fields"><div class="actions">${btn('查看评分标准','standard-view',{className:'small',data:'data-scope="film"'})}</div><h2 id="film-total">成片总分 ${complete?`${total}/${c.max} · ${safe(c.levels[filmLevel(total,c.max,c)].name)}`:'待完成评分'}</h2>
+  ${c.dimensions.map((dim,i)=>{
+    const score=d.scores[i],grade=score===null?null:filmLevel(score,dim.max,c);
+    return `<fieldset class="film-card"><legend>${safe(dim.name)}</legend>
+      <div class="toolbar"><input aria-label="${safe(dim.name)}滑块" type="range" min="0" max="${dim.max}" step="1" value="${score??0}" data-film-range="${i}">
+      <input aria-label="${safe(dim.name)}分数" type="number" min="0" max="${dim.max}" step="1" value="${score??''}" data-film-number="${i}">
+      <span data-film-grade="${i}">/ ${dim.max} · ${grade===null?'未评分':safe(c.levels[grade].name)}</span></div>
+      ${grade===null?'':`<div class="film-tags">${dim.items.map(item=>{
+        const picked=d.labels[item.id],level=picked?.locked??grade;
+        return btn(item.words[level],'film-label',{className:picked?'small primary':'small',data:`data-id="${item.id}" aria-pressed="${!!picked}"`});
+      }).join('')}</div>`}</fieldset>`;
+  }).join('')}
+  ${textArea('film-note','教师补充评价',d.note,3)}
+  <label class="label"><span>完整评语（<span id="film-length">${[...(d.manual??generated)].length}</span> 字）</span><textarea name="film-final" rows="4">${safe(d.manual??generated)}</textarea></label>
+  ${btn('重新生成','film-regenerate')}
+  </div><div class="film-save"><output id="film-status" aria-live="polite">${safe(d.status)}</output>
+  ${btn('确认评阅','film-confirm',{data:complete&&d.video?'':'disabled'})}
+  ${btn('确认并评阅下一组','film-next',{className:'primary',data:complete&&d.video?'':'disabled'})}</div>`;
+}
+function groupFilmView(group){
+  const data=state.review;
+  if(group&&filmDraft?.key!==data.task.id+':'+group.id){
+    const record=data.films.find(r=>r.group_id===group.id),prior=record?.draft||record?.official;
+    const rubric=prior?.rubric||data.filmRubric;
+    filmDraft={key:data.task.id+':'+group.id,task:data.task.id,group:group.id,config:rubric,revision:record?.revision||0,
+      scores:prior?.scores||rubric.dimensions.map(()=>null),labels:prior?.labels||{},note:prior?.note||'',manual:prior?.manual??null,
+      video:prior?.video||filmVideos(group)[0]?.id||null,checks:prior?.checks||{},status:record?.draft?'草稿已保存':record?.official?'已完成':'待评阅',dirty:false};
+  }
+  const d=group?filmDraft:null,files=group?filmVideos(group):[];
+  const file=files.find(f=>f.id===d.video)||files[0];
+  if(d)d.video=file?.id||null;
+  const preview=`<section class="panel">${header(group.label)}
+  ${file?`<div class="preview-toolbar"><select id="film-video" aria-label="选择成片">${files.map(f=>option(f.id,f.name,file.id)).join('')}</select>${btn('打开原件位置','work-open-location',{className:'small',data:`data-id="${file.id}"`})}</div>
+  <div class="preview film-video">${mediaView(file)}</div><div class="preview-toolbar">
+  ${btn('后退 5 秒','film-seek',{data:'data-id="-5"'})}${btn('前进 5 秒','film-seek',{data:'data-id="5"'})}
+  <select id="film-speed" aria-label="播放倍速">${[.5,1,1.5,2].map(v=>option(v,v+' 倍',1)).join('')}</select></div>`:empty('此组暂无可读取的小组成片，请先匹配作品。')}</section>`;
+  return preview+`<section id="film-panel" class="panel">${filmPanel()}</section>`;
+}
+function refreshFilmPanel(){
+  const panel=$('#film-panel');if(!panel)return;
+  const active=document.activeElement;
+  const range=active?.dataset.filmRange,number=active?.dataset.filmNumber;
+  const scroll=$('.film-fields',panel)?.scrollTop||0;
+  panel.innerHTML=filmPanel();
+  $('.film-fields',panel).scrollTop=scroll;
+  if(range!==undefined)$('[data-film-range="'+range+'"]',panel)?.focus({preventScroll:true});
+  if(number!==undefined)$('[data-film-number="'+number+'"]',panel)?.focus({preventScroll:true});
+}
+function filmChanged(render=true){
+  filmDraft.dirty=true;filmDraft.status='等待保存';
+  if(render)refreshFilmPanel();
+  clearTimeout(filmTimer);filmTimer=setTimeout(()=>saveFilm(),800);
+}
+async function saveFilm(confirmed=false){
+  clearTimeout(filmTimer);
+  if(filmRequest){if(!await filmRequest)return false;return saveFilm(confirmed);}
+  const d=filmDraft;if(!d||(!d.dirty&&!confirmed))return true;
+  const text=filmText(d);
+  const allowEmpty=confirmed&&!(d.manual??(text+d.note)).trim();
+  if(allowEmpty&&!confirm('评语为空，确认留空并保存？'))return false;
+  const payload={task:d.task,group:d.group,revision:d.revision,config_revision:d.config.revision??0,scores:[...d.scores],labels:structuredClone(d.labels),
+    note:d.note,manual:d.manual,video:d.video,checks:{...d.checks},confirm:confirmed,allow_empty:allowEmpty};
+  const status=$('#film-status');if(status)status.textContent='正在保存';
+  d.dirty=false;
+  filmRequest=(async()=>{
+    try{
+      const result=await api('film-review-save',payload);
+      d.revision=result.revision;d.status=confirmed?'已完成':'草稿已保存';
+      if(state.review?.task.id===d.task)state.review.films=state.review.films.filter(r=>r.group_id!==d.group).concat(result);
+      return true;
+    }catch(error){d.dirty=true;d.status='保存失败：'+error.message;return false;}
+    finally{const output=$('#film-status');if(output)output.textContent=d.status;}
+  })();
+  const ok=await filmRequest;filmRequest=null;
+  return ok&&d.dirty&&!confirmed?saveFilm():ok;
+}
+let finalAdjustmentKey=null;
+const adjustmentKey=ctx=>`${ctx.data.task.id}:${ctx.student?.id||0}`;
+
 function reviewPage(){
   const course=offering();
   const data=state.review;
   const config=title('期末作品','评阅期末作品，按个人保存分数和点评。',data?
-    btn('导出期末作品点评表','export-appraisals',{className:'primary',glyph:'file'})+
-    btn('核对提交','checks',{glyph:'check'})+btn('扫描作品目录','scan',{glyph:'folder'}):course?btn('设置考核任务','courses',{className:'primary',glyph:'courses'}):'');
+    '':course?btn('设置考核任务','courses',{className:'primary',glyph:'courses'}):'');
   if(!course) return config+`<section class="panel">${empty('请先导入课表并建立考核任务。')}</section>`;
   const tools=`<div class="review-tools"><select id="review-course" aria-label="评阅课程">${termOfferings().map(o=>option(o.id,o.name,course.id)).join('')}</select>${data?`<select id="review-task" aria-label="考核任务">${reviewTasks().map(t=>option(t.id,t.title,state.task)).join('')}</select><select id="review-section" aria-label="按教学班筛选"><option value="0">所有教学班</option>${course.sections.map(s=>option(s.id,s.code,state.section)).join('')}</select>${btn('管理分组','groups')}${btn('匹配文件','files')}`:''}</div>`;
   if(!data) return config+tools+`<section class="panel">${empty('这门课程暂无期末作品任务。可在课程管理中添加。')}</section>`;
+
   const ctx=reviewContext();
-  const {group,student,files}=ctx;
+  const {group,student}=ctx;
+  const files=student?ctx.files.filter(file=>file.enrollment_id===student.id):ctx.files;
+  const usesFilm=data.task.rubric.film||course.name.includes('影视灯光设计');
+  const groupFilm=group&&!student&&usesFilm;
+  const filmResult=data.films?.find(record=>record.group_id===group?.id)?.official;
+  const report=student?reportScoringContext(ctx):null;
+  const separateReport=Boolean(report?.reportConfig);
+  const adjustFinal=student&&usesFilm&&(!separateReport||finalAdjustmentKey===adjustmentKey(ctx));
+  const reportButtons=student?`<div class="actions">
+    ${btn('查看评分标准','standard-view',{className:'small',data:'data-scope="report"'})}
+    ${separateReport&&usesFilm&&filmResult?btn(adjustFinal?'返回报告评分':'期末分调节','toggle-final-adjustment',{className:'small'}):''}
+    </div>`:'';
+  const scoreTitle=separateReport?(adjustFinal?'期末分调节':'个人创作报告'):student?'个人评分':group?'小组参考评分':'评分';
+  const scoreBody=adjustFinal?reportAdjustmentForm(ctx):separateReport?scoreForm(report):
+    student||group?scoreForm(ctx):empty('选择评阅对象后开始评分。');
   const byId=new Map(data.students.map(s=>[s.id,s]));
   const memberIds=new Set(data.groups.flatMap(g=>g.members.map(m=>m.enrollment_id)));
-  const graded=new Set(data.scores.filter(s=>s.enrollment_id).map(s=>s.enrollment_id));
-  const studentRow=(s,g=0)=>`<button class="list-button ${g?'indent':''} ${student?.id===s.id?'active':''}" data-action="select-student" data-id="${s.id}" data-group="${g}"><span><strong>${safe(s.name)}</strong><small>${safe(s.section_code)}${s.admin_class?` · ${safe(s.admin_class.replace(/^戏剧影视导演/, '戏导'))}`:''}</small></span>${graded.has(s.id)?tag('已评','good'):''}</button>`;
+  const graded=new Set(data.task.rubric.report?data.reports.map(s=>s.enrollment_id):
+    data.scores.filter(s=>s.enrollment_id).map(s=>s.enrollment_id));
+  const studentRow=(s,g=0)=>`<button class="list-button ${g?'indent':''} ${student?.id===s.id?'active':''}" data-action="select-student" data-id="${s.id}" data-group="${g}"><span><strong>${safe(s.name)}</strong></span>${graded.has(s.id)?tag('已评','good'):''}</button>`;
   const filtered=s=>s&&(!state.section||s.section_id===state.section);
-  const groups=data.groups.filter(g=>!state.section||g.members.some(m=>filtered(byId.get(m.enrollment_id))));
+  const groups=data.groups.filter(g=>!state.section||g.section_id===state.section||g.members.some(m=>filtered(byId.get(m.enrollment_id))));
   const independent=data.students.filter(s=>!memberIds.has(s.id)&&filtered(s));
   const reviewFile=files.find(f=>f.id===state.file) || (student&&files.find(f=>f.enrollment_id===student.id)) || files.find(f=>f.kind==='视频') || files[0];
   const selectedCount=group?group.members.filter(m=>graded.has(m.enrollment_id)).length:0;
   const contextLabel=student?`${student.name} · ${student.section_code}`:group?.label||'';
-  const mediaFlags=reviewFile?fileFlags(reviewFile):[];
+  const mediaFlags=reviewFile&&reviewFile.kind!=='视频'?fileFlags(reviewFile):[];
   let previewDetail='';
   if(reviewFile?.kind==='视频'){
     const {duration,width,height}=reviewFile.metadata;
     previewDetail=[duration?`${Math.floor(duration/60)} 分 ${Math.floor(duration%60)} 秒`:'',width&&height?`${width} × ${height}`:''].filter(Boolean).join(' · ');
   }
-  return config+tools+`<div class="review-grid"><section class="panel">${header('小组与学生',`${groups.length} 组 · ${data.students.filter(filtered).length} 人`)}<div class="queue">${groups.map(g=>{
+  return config+tools+`<div class="review-grid unified-review">`+`<section class="panel">${header('小组与学生',`${groups.length} 组 · ${data.students.filter(filtered).length} 人`)}<div class="queue">${groups.map(g=>{
     const members=g.members.map(m=>byId.get(m.enrollment_id)).filter(filtered);
     const selected=group?.id===g.id;
-    const classes=new Set(g.members.map(m=>byId.get(m.enrollment_id)).filter(Boolean).map(s=>s.admin_class||s.section_code));
-    return `<button class="list-button ${selected&&!student?'active':''}" data-action="select-group" data-id="${g.id}"><span><strong>${safe(g.label)}</strong><small>${members.length} 人${classes.size>1?' · 跨班':''}</small></span>${icon('chevron')}</button>${selected?members.map(s=>studentRow(s,g.id)).join(''):''}`;
+
+    return `<button class="list-button ${selected&&!student?'active':''}" data-action="select-group" data-id="${g.id}"><span><strong>${safe(g.label)}</strong></span>${icon('chevron')}</button>${selected?members.map(s=>studentRow(s,g.id)).join(''):''}`;
   }).join('')}${independent.length?`<details ${group?'':'open'}><summary class="queue-label">${groups.length?'未分组学生':'学生名单'} · ${independent.length} 人</summary>${independent.map(s=>studentRow(s)).join('')}</details>`:''}${!groups.length&&!independent.length?empty('请先导入学生名单或扫描作品。'):''}</div></section>`+
-    `<section class="panel">${header('作品预览',contextLabel||'从左侧选择小组或学生')}${reviewFile?`<div class="preview-toolbar"><select id="preview-file" aria-label="选择预览文件">${files.map(f=>option(f.id,`${f.enrollment_id?'个人':f.group_id?'小组':'作品'} · ${f.name}`,reviewFile.id)).join('')}</select><a class="button small" href="/api/media/${reviewFile.id}?download=1">原件</a></div><div class="preview">${mediaView(reviewFile)}</div><div class="preview-info">${[reviewFile.kind,reviewFile.match,previewDetail].filter(Boolean).map(safe).join(' · ')}${mediaFlags.length?`<div class="section-gap">${mediaFlags.map(flag=>tag(flag,'warn')).join(' ')}</div>`:''}</div>`:`<div class="preview"><div class="big-empty">${icon('file')}<p>${student?'暂无关联作品，请检查文件匹配。':group?'此组暂无可预览文件。':'选择小组或学生后查看作品。'}</p></div></div>`}</section>`+
-    `<section class="panel score-panel">${header(student?'个人评分':group?'小组参考评分':'评分',group?`${selectedCount} / ${group.members.length} 人已评分`:'')}<div class="panel-body">${student||group?scoreForm(ctx):empty('选择评阅对象后开始评分。')}</div></section></div>`;
+    (groupFilm?groupFilmView(group):`<section class="panel">${header('作品预览',contextLabel||'从左侧选择小组或学生')}${reviewFile?`<div class="preview-toolbar"><select id="preview-file" aria-label="选择预览文件">${files.map(f=>option(f.id,`${f.enrollment_id?'个人':f.group_id?'小组':'作品'} · ${f.name}`,reviewFile.id)).join('')}</select>${btn('打开原件位置','work-open-location',{className:'small',data:`data-id="${reviewFile.id}"`})}</div><div class="preview">${mediaView(reviewFile)}</div><div class="preview-info">${[reviewFile.kind,reviewFile.match,previewDetail].filter(Boolean).map(safe).join(' · ')}${mediaFlags.length?`<div class="section-gap">${mediaFlags.map(flag=>tag(flag,'warn')).join(' ')}</div>`:''}</div>`:`<div class="preview"><div class="big-empty">${icon('file')}<p>${student?'暂无关联作品，请检查文件匹配。':group?'此组暂无可预览文件。':'选择小组或学生后查看作品。'}</p></div></div>`}</section>`+
+    `<section class="panel score-panel">${header(scoreTitle,group?`${selectedCount} / ${group.members.length} 人已评分`:'',reportButtons)}<div class="panel-body">${filmResult?`<div class="callout small">已确认小组成片 ${filmResult.total} / ${filmResult.rubric.max}${filmResult.final?`<p>${safe(filmResult.final)}</p>`:''}</div>`:''}${scoreBody}</div></section>`)+`</div><div class="form-actions">${btn('导出期末作品点评表','export-appraisals',{className:'primary'})}</div>`;
+}
+function reportScoringContext(ctx){
+  const {data,student}=ctx;
+  const score=data.reports?.find(record=>record.enrollment_id===student?.id);
+  const config=score?.config||data.task.rubric.report;
+  if(!config)return ctx;
+  const levels=config.levels.map(level=>({...level,words:[]}));
+  const dimensions=config.dimensions.map(dimension=>({name:dimension.name,max:dimension.max,scope:'个人',
+    words:levels.map((_,i)=>dimension.items.map(item=>item.words[i]))}));
+  const task={...data.task,mode:'分项评分',rubric:{max:config.max,levels,dimensions}};
+  return {...ctx,data:{...data,task},score,reference:null,reportConfig:config};
+}
+function activeScoringContext(){
+  const ctx=reviewContext();
+  return ctx.student&&!state.draft?.report?reportScoringContext(ctx):ctx;
+}
+function scoreDraftKey(ctx){
+  return [ctx.reportConfig?'report-score':'score',ctx.data.task.id,ctx.student?.id||0,ctx.group?.id||0].join(':');
 }
 function scoreDimensions(ctx){
   const rubric=ctx.data.task.rubric;
@@ -763,20 +906,46 @@ function supportsStoredScore(score,task){
     (task.mode==='综合评分' || JSON.stringify(score.rubric.dimensions)===JSON.stringify(task.rubric.dimensions));
 }
 function createDraft(ctx, useReference=false){
-  const {student,group,score,reference,data}=ctx;
+  const {score,reference,data}=ctx;
   const dimensions=scoreDimensions(ctx);
   const activeScore=useReference?reference:score;
   const compatible=supportsStoredScore(activeScore,data.task);
   let groupIndex=0;
   const parts=dimensions.map((d,i)=>compatible?(useReference?(d.scope==='小组'?activeScore.parts[groupIndex++]??null:null):activeScore.parts[i]??null):null);
   const phrases=useReference?[]:(score?.appraisal||'').split('；').map(reviewPhrase);
-  return {key:`${data.task.id}:${student?.id||0}:${group?.id||0}`,score:(!dimensions.length&&compatible)?activeScore.score:null,
+  return {key:scoreDraftKey(ctx),reportConfig:ctx.reportConfig,score:(!dimensions.length&&compatible)?activeScore.score:null,
           importedTotal:!useReference&&compatible&&activeScore.rubric.total_only&&dimensions.length?activeScore.score:null,
           parts,note:score?.teacher_note||'',seed:phrases,choices:[],overallChoices:[],signature:null,dirty:useReference};
 }
+function reportAdjustmentForm(ctx){
+  const {data,group,student,score}=ctx;
+  const film=data.films?.find(row=>row.group_id===group?.id);
+  if(!film?.official)return empty('请先确认所属小组成片评分，再评个人报告。');
+  const key=`report:${data.task.id}:${student.id}:${group.id}`;
+  const previous=score?.rubric?.film_adjustment;
+  const base=film.official.total*100/film.official.rubric.max;
+  if(state.draft?.key!==key){
+    state.draft={key,report:true,adjustment:previous?.points??null,note:score?.teacher_note||'',dirty:false};
+  }
+  const d=state.draft;
+  return `<div class="field-stack"><label class="label"><span>报告调节分（−10 至 +10）</span>
+    <input type="range" min="-10" max="10" step="1" value="${d.adjustment??0}" aria-label="报告调节分" data-report-adjustment></label>
+    <label class="label"><span>输入整数调节分</span><input type="number" min="-10" max="10" step="1" value="${d.adjustment??''}" data-report-adjustment></label>
+    <p id="report-result">${reportResult(base,d.adjustment)}</p>
+    ${textArea('report-note','教师补充评语',d.note,2)}
+    <output id="review-save-status" aria-live="polite">${previous?'已保存':'待评阅'}</output>
+    ${previous&&previous.base!==base?'<p class="subtle">成片分已更新，请复核并重新选择调节分。</p>':''}
+    ${score?btn('评分历史','history',{className:'small',data:`data-id="${score.id}"`}):''}
+    ${btn('重试保存','review-retry',{data:'hidden'})}${btn('评阅下一位','review-next')}</div>`;
+}
+function reportResult(base,adjustment){
+  if(adjustment===null)return '个人期末分待评定';
+  const total=Math.max(0,Math.min(100,Math.round((base+adjustment)*100)/100));
+  return `成片 ${natural(base)} ${adjustment<0?'−':'+'} ${Math.abs(adjustment)} ＝ ${total} 分${adjustment===-10?' · 未交报告':''}`;
+}
 function scoreForm(ctx){
   const {student,group,score,reference,data}=ctx, task=data.task, dimensions=scoreDimensions(ctx);
-  const key=`${task.id}:${student?.id||0}:${group?.id||0}`;
+  const key=scoreDraftKey(ctx);
   if(!state.draft || state.draft.key!==key) state.draft=createDraft(ctx);
   const d=state.draft;
   const incompatible=score&&!supportsStoredScore(score,task);
@@ -785,12 +954,12 @@ function scoreForm(ctx){
   const inputs=dimensions.length?dimensions.map((dim,i)=>[dim.name,dim.max,d.parts[i],i]):[[student?'综合得分':'参考得分',scoringMaximum(task.rubric),d.score,-1]];
   return `<form id="score-form" data-form="score" class="field-stack" style="gap:7px">${incompatible?`<div class="callout warn small">规则有更新。保存新分之前可在评分历史中查看原记录。</div>`:''}${score?.rubric?.total_only?`<div class="callout small">学习通总分 ${natural(score.score)} / ${natural(scoringMaximum(score.rubric))}${dimensions.length?' · 分项待评分':''}</div>`:''}${supportsStoredScore(reference,task)?btn(`套用小组参考 ${natural(reference.score)} 分`,'apply-reference',{className:'small'}):''}`+
     (pendingDimensions?`<div class="callout small">各项满分待确认。${btn('核对分项满分','task-edit',{className:'small',data:`data-id="${task.id}"`})}</div>`:'')+
-    inputs.map(([label,max,value,index])=>`<div class="range-line"><label><span class="score-line"><strong>${safe(label)}</strong><output id="score-value-${index}">${value===null?'—':natural(value)} / ${natural(max)}</output></span><input type="range" aria-label="${safe(label)}" min="0" max="${max}" step="0.01" value="${value??0}" data-score-index="${index}"></label><button type="button" class="plain" data-action="set-number" data-id="${index}" title="输入准确分数">输入分数</button></div>`).join('')+
-    `<div class="score-line"><strong>${student?'个人成绩':'小组参考分'}</strong><output id="total-score" class="big">—</output></div><div class="grade-words" id="grade-words">拖动评分滑块后生成评语。</div>${textArea('note','教师补充评语',d.note,2,'补充亮点或需要改进之处')}<div class="form-error" role="alert"></div><div class="score-buttons"><button type="submit" class="button primary">${student?'保存个人成绩':'保存小组参考分'}</button><div class="actions">${student?'<button type="submit" name="advance" value="1" class="button small">保存并评阅下一位</button>':''}${score?btn('评分历史','history',{className:'small',data:`data-id="${score.id}"`}):''}</div></div>${score?`<p class="score-meta">已保存 ${natural(score.score)} 分 · ${safe(shortDate(score.saved_at))}</p>`:''}</form>`;
+    inputs.map(([label,max,value,index])=>`<div class="range-line"><label><span class="score-line"><strong>${safe(label)}</strong><output id="score-value-${index}">${value===null?'—':natural(value)} / ${natural(max)}</output></span><input type="range" aria-label="${safe(label)}" min="0" max="${max}" step="1" value="${value??0}" data-score-index="${index}"></label><button type="button" class="plain" data-action="set-number" data-id="${index}" title="输入准确分数">输入分数</button></div>`).join('')+
+    `<div class="score-line"><strong>${ctx.reportConfig?'个人报告得分':student?'个人成绩':'小组参考分'}</strong><output id="total-score" class="big">—</output></div><div class="grade-words" id="grade-words">拖动评分滑块后生成评语。</div>${textArea('note','教师补充评语',d.note,2,'补充亮点或需要改进之处')}<div class="form-error" role="alert"></div><div class="score-buttons"><output id="review-save-status" aria-live="polite">${score?'已保存':'待完善'}</output><div class="actions">${student?btn('评阅下一位','review-next'):''}${btn('重试保存','review-retry',{data:'hidden'})}${score&&!ctx.reportConfig?btn('评分历史','history',{className:'small',data:`data-id="${score.id}"`}):''}</div></div>${score?`<p class="score-meta">已保存 ${natural(score.score)} 分 · ${safe(shortDate(score.saved_at))}</p>`:''}</form>`;
 }
 function gradeOptions(){
   if(!state.draft||!state.review) return null;
-  const ctx=reviewContext(), levels=ctx.data.task.rubric.levels, dimensions=scoreDimensions(ctx), draft=state.draft;
+  const ctx=activeScoringContext(), levels=ctx.data.task.rubric.levels, dimensions=scoreDimensions(ctx), draft=state.draft;
   const maximum=scoringMaximum(ctx.data.task.rubric);
   const levelIndex=score=>levels.findIndex(level=>score+1e-8>=level.min);
   const imported=dimensions.length>0 && draft.importedTotal!=null && draft.parts.every(part=>part==null);
@@ -827,8 +996,8 @@ function refreshScoreWords(first=false){
     first=true;
   }
   if(first){
-    const dimensions=scoreDimensions(reviewContext());
-    area.innerHTML=`<strong>${safe(result.level)} · 总分档评语</strong>`+
+    const dimensions=scoreDimensions(activeScoringContext());
+    area.innerHTML=`<strong>${safe(result.level)}${result.overall.length?' · 总分档评语':''}</strong>`+
       result.overall.map((phrase,i)=>`<label><input type="checkbox" data-overall-choice="${i}" ${draft.overallChoices.includes(phrase)?'checked':''}><span>${safe(phrase)}</span></label>`).join('')+
       result.sets.map((set,i)=>set.length?`<label class="dimension-word"><span>${safe(dimensions[i].name)}</span><select aria-label="${safe(dimensions[i].name)}的评语" data-choice="${i}">${set.map(phrase=>option(phrase,phrase,draft.choices[i])).join('')}</select></label>`:'').join('')+
       '<output id="appraisal-preview" class="appraisal-preview" aria-label="点评预览"></output>';
@@ -854,13 +1023,179 @@ const TASK_KINDS=['平时作业','期末作品'];
 const DOCUMENT_EXTENSIONS=/\.(docx?|pdf|txt|md)$/i;
 let taskEditor;
 let importDraft;
+let newTaskDraft;
+const taskPrompt=`# 高校教师归档助手｜作品类课程评分标准转换提示词
+
+我会上传一门作品类课程的原试卷、任务书及已有评分标准。请提取考核要求和已确定的评分规则，生成可导入「高校教师归档助手」的 Word（.docx）文档。
+
+## 一、先核对原材料
+
+1. 提取课程名称、考核题目、提交物、评阅对象、总分、维度分值、等级及分数区间。保留试卷明确规定的时长、数量、规格、材料和原创性要求。
+2. 以原试卷或教师确认的标准为准。原文已有几个维度、几个等级，就沿用几个。区分某份评分标准内部的分值与各成绩计入期末总评的比例。作品和报告均需评阅时，分别生成 Word。
+3. 如果缺少维度分值、等级边界，或两份材料互相冲突，先指出具体缺项和原文位置，并给出待确认方案。允许从考核要求提炼细分指标和评语。新增分值、分档或合成权重须经确认后再写入正式导入稿。
+
+## 二、按评阅对象选择 Word 格式
+
+### A. 小组视频成片或个人创作报告
+
+每份 Word 使用可编辑的原生表格，表头单行、单元格独立。按以下顺序排版。
+
+1. 评分维度表。列名为「评分维度」「满分（分）」「评价重点」。每个维度占一行，填入正整数满分。小组视频成片标准合计 100 分。个人报告沿用已确认的独立满分。原卷分制需要换算时，先说明换算关系，遇到取整取舍时请教师确认。
+2. 档次表。第一列为「档次」，第二列按对象填写「成片总分」或「报告总分」，后续每列使用一个维度的完整名称，和维度表一致。各档从高到低排列，总分区间覆盖 0 分至满分。区间写成 90–100，单一分值写成 11。
+3. 细分指标表。每个维度一张表，表格正上方用独立段落写「维度名称（满分分值）」，例如「视觉表达（25分）」。表头首列写「细分指标」，其余列写「等级名称（该维度的分数区间）」，例如「优秀（23–25分）」。首行数据写「分档标准」，横向填写各档的整体表现描述。后续每行写一项细分指标，每个等级填一条短评语。小组视频成片每个维度设 1–8 项指标，每条短评语最多 15 字。
+
+分档算法。每档的维度下限＝向上取整（该档总分下限 × 维度满分 ÷ 标准总满分）。最高档的上限是维度满分，其余档的上限是上一档下限减 1。最低档从 0 分起。例如总满分为 100、优秀从 90 分起时，满分 25 的维度优秀档是 23–25 分。若某一档分不到任何整数，或原卷规定的分项区间与换算结果冲突，请指出具体维度和档次，供教师确认。
+
+### B. 个人作品或非视频小组作品
+
+生成适合通用任务导入的 Word，依次使用「考核题目」「考核要求」「提交要求」「评分标准」作为正文标题。评分标准开头写「评分标准：满分〔数字〕分」，每个维度另起一行写「〔维度名称〕：〔数字〕分」，随后按从高到低逐档写「优秀（90–100分）：〔该档综合评语〕」这种格式。等级名称和区间以原卷为准。
+
+在交付说明中标明评分对象是个人还是小组，供教师在导入预览时核对。细分指标及逐档短评语如需保留，附为单独的评阅参考，并注明需要在系统里核对或手动配置。
+
+## 三、写可直接使用的评分描述
+
+每条评语对应能从作品或报告中观察到的证据。同一个指标的各档围绕同一表现逐级区分。例如「信息层级」可写「主次清楚，阅读顺序明确」或「标题与正文层级混乱」。报告评语聚焦原任务要求中的设计依据、过程、调整和个人贡献。细分指标用于观察和选择评语，分数按一级维度填写。
+
+## 四、交付前核对
+
+核对维度分值合计、总分和分项区间、跨表同名、等级顺序以及每条评语是否齐全。分项表中的区间必须与档次表逐格一致。交付可编辑的 .docx，文件名为「《课程名称》＋评阅对象＋评分标准」。另用几行说明原卷规则、已确认的换算或细化，以及建议使用的导入入口。
+`;
+
+const standardNames={film:'小组成片评分标准',report:'个人创作报告评分标准'};
+let standardEditor;
+
+function standardButtons(task){
+  if(!task.id||task.kind!=='期末作品') return '';
+  return `<div class="actions">${Object.entries(standardNames).map(([scope,label])=>
+    btn(label,'standard-edit',{className:'small',data:`data-id="${task.id}" data-scope="${scope}"`})).join('')}</div>`;
+}
+function standardSource(config){
+  return config?.source_id?`<a class="subtle" href="/api/source-file/${config.source_id}?download=1">${safe(config.source_name)}</a>`:'';
+}
+function standardRanges(config){
+  const total=config.max;
+  const dimensions=config.dimensions;
+  const range=(i,maximum)=>{
+    if(!total||!maximum||config.levels[i].min==null||(i&&config.levels[i-1].min==null)) return '—';
+    const lower=Math.ceil(config.levels[i].min*maximum/total);
+    const upper=i?Math.ceil(config.levels[i-1].min*maximum/total)-1:maximum;
+    return lower>upper?'—':lower===upper?String(lower):`${lower}–${upper}`;
+  };
+  return `<p class="subtle">维度满分合计 ${dimensions.reduce((sum,d)=>sum+(d.max??0),0)} / ${total??'—'} 分</p>
+    <div class="table-wrap standard-table"><table><thead><tr><th>档次</th><th>总分</th>${dimensions.map(d=>`<th>${safe(d.name||'维度')}（${d.max??'—'} 分）</th>`).join('')}</tr></thead>
+    <tbody>${config.levels.map((level,i)=>`<tr><th scope="row">${safe(level.name||'待命名')}</th><td>${range(i,total)}</td>${dimensions.map(d=>`<td>${range(i,d.max)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+function standardMatrix(dimension,levels,index,editable){
+  const hasStandards=editable||dimension.standards?.some(Boolean);
+  const content=(label,values,prefix)=>`<tr><th scope="row">${label}</th>${levels.map((level,j)=>`<td>${editable?
+    `<textarea name="${prefix}-${j}" aria-label="${safe(level.name+'评语或标准')}" rows="2">${safe(values?.[j]||'')}</textarea>`:
+    safe(values?.[j]||'')}</td>`).join('')}</tr>`;
+  return `<div class="table-wrap standard-table"><table><thead><tr><th>细分指标</th>${levels.map((level,j)=>
+    `<th data-standard-grade="${j}">${safe(level.name||'待命名')}</th>`).join('')}</tr></thead><tbody>
+    ${hasStandards?content('分档标准',dimension.standards,`standard-${index}`):''}
+    ${dimension.items.map((item,i)=>content(editable?`<input name="item-${index}-${i}" value="${safe(item.name)}" aria-label="细分指标" required>
+      ${btn('移除指标','standard-change',{className:'small',data:`data-change="remove-item" data-index="${index}" data-item="${i}"`})}`:safe(item.name),
+      item.words,`word-${index}-${i}`)).join('')}</tbody></table></div>`;
+}
+function drawStandardEditor(){
+  const {config,scope,task,document,back}=standardEditor;
+  const actions=back?btn('返回任务','standard-back',{className:'small'}):'';
+  const button=(label,change,index='')=>btn(label,'standard-change',{className:'small',data:`data-change="${change}" data-index="${index}"`});
+  const number='type="number" min="1" max="10000" step="1" required';
+  showDialog(standardNames[scope],form('standard-save',`
+    <div class="actions">${actions}${btn('导入 Word','standard-import',{className:'small',glyph:'upload'})}${document?tag('待保存：'+document.name):standardSource(config)}</div>
+    <p class="subtle">${safe(task.title)}${scope==='film'?' · 按小组评阅':' · 按学生评阅，单独记录报告分'}</p>
+    <div class="form-grid">${field('max','标准满分',config.max,scope==='film'?number+' readonly':number)}</div>
+    <section class="field-stack"><div class="actions"><strong>评分等级</strong>${button('添加等级','add-level')}</div>
+    ${config.levels.map((level,i)=>`<div class="form-grid three">
+      ${field('grade-'+i,'等级名称',level.name,'required')}${field('limit-'+i,'总分下限',level.min,'type="number" min="0" max="10000" step="1" required')}
+      <div>${config.levels.length>1?button('移除等级','remove-level',i):''}</div></div>`).join('')}
+    <div id="standard-ranges">${standardRanges(config)}</div></section>
+    <div class="actions"><strong>评分维度与短评语</strong>${button('添加维度','add-dimension')}</div>
+    ${config.dimensions.map((dim,i)=>`<details class="rubric-card" data-standard-dimension="${i}" open><summary>${safe(dim.name||'新维度')} · ${dim.items.length} 项细分指标</summary>
+      <div class="form-grid three">${field('dimension-'+i,'维度名称',dim.name,'required')}${field('points-'+i,'满分',dim.max,number)}
+      <div>${button('移除维度','remove-dimension',i)}</div></div>
+      ${standardMatrix(dim,config.levels,i,true)}
+      <div>${button('添加指标','add-item',i)}</div></details>`).join('')}`,'保存评分标准'),true,true);
+}
+function readStandardEditor(){
+  const formElement=$('[data-form="standard-save"]',dialog);
+  if(!formElement)return;
+  const config=standardEditor.config, values=new FormData(formElement);
+  const value=key=>String(values.get(key)??'').trim();
+  const number=key=>value(key)===''?null:Number(value(key));
+  config.max=number('max');
+  config.levels.forEach((level,i)=>{
+    level.name=value('grade-'+i);
+    level.min=number('limit-'+i);
+  });
+  config.dimensions.forEach((dimension,i)=>{
+    dimension.name=value('dimension-'+i);
+    dimension.max=number('points-'+i);
+    dimension.standards=config.levels.map((_,j)=>value(`standard-${i}-${j}`));
+    dimension.items.forEach((item,k)=>{
+      item.name=value(`item-${i}-${k}`);
+      item.words=config.levels.map((_,j)=>value(`word-${i}-${k}-${j}`));
+    });
+  });
+}
+async function openStandardEditor(task,scope,back=false){
+  const request={task:task.id,offering:offering().id,scope};
+  const result=await api('task-standard',{...request,phase:'load'});
+  standardEditor={task,scope,request,back,revision:result.revision,document:null,
+    config:result.config||{max:100,levels:[['优秀',90],['良好',80],['中等',70],['及格',60],['不合格',0]]
+      .map(([name,min])=>({name,min})),dimensions:[]}};
+  drawStandardEditor();
+}
+function standardEditorChange(button){
+  readStandardEditor();
+  const config=standardEditor.config, i=Number(button.dataset.index);
+  const {change}=button.dataset, dim=config.dimensions[i];
+  if(change==='add-level'||change==='remove-level'){
+    const add=change==='add-level';
+    if(add)config.levels.splice(0,0,{name:'',min:null});
+    else config.levels.splice(i,1);
+    config.dimensions.forEach(d=>{
+      for(const column of [d.standards,...d.items.map(item=>item.words)]){
+        if(add)column.unshift('');else column.splice(i,1);
+      }
+    });
+  }else if(change==='add-dimension'){
+    config.dimensions.push({name:'',max:null,items:[{name:'',words:config.levels.map(()=>'')}]});
+  }else if(change==='remove-dimension')config.dimensions.splice(i,1);
+  else if(change==='add-item')dim.items.push({name:'',words:config.levels.map(()=> '')});
+  else if(change==='remove-item')dim.items.splice(Number(button.dataset.item),1);
+  drawStandardEditor();
+}
+function viewStandard(scope){
+  const ctx=reviewContext();
+  const config=scope==='film'?filmDraft?.config||ctx.data.filmRubric:reportScoringContext(ctx).reportConfig;
+  const content=config?standardSource(config)+standardRanges(config)+config.dimensions.map((dimension,i)=>
+    `<details class="rubric-card section-gap"><summary>${safe(dimension.name)}（${dimension.max} 分）</summary>${standardMatrix(dimension,config.levels,i,false)}</details>`).join(''):
+    empty('当前期末任务尚未设置个人创作报告标准。');
+  showDialog(standardNames[scope],content+`<div class="form-actions">${btn('前往课程管理','standard-course')}</div>`,true);
+}
 
 function taskDialog(id=0){
   importDraft=null;
+  newTaskDraft=null;
   const task=offering().tasks.find(t=>t.id===id);
   taskEditor=task ? structuredClone(task) : {id:0,title:'',kind:'平时作业',mode:'综合评分',requirements:'',rubric:{max:100,levels:[['优秀',90],['良好',80],['中等',70],['及格',60],['不合格',0]].map(([name,min])=>({min,name,words:[`本任务评定为${name}`]})),dimensions:[]}};
   taskEditor.rubric.max ??= 100;
   drawTaskEditor();
+}
+function backToNewTask(){
+  if(!newTaskDraft)return false;
+  taskEditor=newTaskDraft;
+  newTaskDraft=null;
+  importDraft=null;
+  drawTaskEditor();
+  return true;
+}
+function taskPromptDialog(){
+  showDialog('提示词模板',`<label class="label"><span>作品类课程评分标准转换提示词</span>
+    <textarea id="task-prompt" rows="17" readonly>${safe(taskPrompt)}</textarea></label>
+    <div class="form-actions">${btn('返回新建任务','task-new-back')}${btn('复制','task-prompt-copy',{className:'primary'})}</div>`,true);
 }
 function taskImportDialog(taskId=0, previousKind=''){
   const sources=state.overview.sources.filter(s=>DOCUMENT_EXTENSIONS.test(s.label) &&
@@ -882,10 +1217,13 @@ function drawTaskEditor(){
     ${importDraft.warnings.map(w=>`<div class="callout warn small">${safe(w)}</div>`).join('')}
     ${!t.id && matching?`<div class="callout warn small">已有同名任务，可选择更新该任务，或更改任务名称后新建。</div>`:''}
     ${offering().tasks.length?select('destination','保存到',option(0,'新建考核任务',t.id)+offering().tasks.map(item=>option(item.id,`更新 ${item.title}`,t.id)).join('')):''}
+    ${newTaskDraft?`<div>${btn('返回新建任务','task-new-back',{className:'small'})}</div>`:''}
     <details class="source-text"><summary>查看提取的原文</summary><pre>${safe(importDraft.text)}</pre></details>` :
+    !t.id?`<div class="actions">${btn('提示词模板','task-prompt',{className:'small'})}${btn('导入文档并识别','task-new-document',{className:'small',glyph:'upload'})}</div>`:
     `<div class="actions">${btn('从文档识别','task-document',{className:'small',glyph:'upload',data:`data-id="${t.id}"`})}${t.document_name?`<a href="/api/source-file/${t.document_id}?download=1" class="subtle">${safe(t.document_name)}</a>`:''}</div>`;
   showDialog(importDraft?'核对识别结果':t.id?'编辑评分标准':'新建考核任务',form('task',`
     ${importDetails}
+    ${!importDraft?standardButtons(t):''}
     <div class="form-grid">${field('title','任务名称',t.title,'required')}${select('kind','任务类别',option('','请选择',t.kind)+TASK_KINDS.map(v=>option(v,v,t.kind)).join(''))}
     ${select('mode','评分方式',modes.map(v=>option(v,v,t.mode)).join(''))}${field('maximum','任务满分',t.rubric.max,'type="number" min="0.0001" max="10000" step="any" required placeholder="请核对原文"')}</div>
     ${textArea('requirements','任务及提交要求',t.requirements,importDraft?4:2)}
@@ -958,119 +1296,156 @@ function exportAppraisals(section){
   if(section) return downloadArtifact(`/api/review/appraisals?task=${state.task}&section=${section}`,name+'.xlsx');
   return showDialog(`导出${name}`,form('export-appraisals',select('section','教学班',reviewSectionOptions()),'下载 Excel'));
 }
-function scanDialog(){
-  const paths=state.overview.sources.filter(s=>s.kind==='作品目录'&&s.offering_id===offering().id).map(s=>s.path).reverse();
-  showDialog('扫描作品目录',form('scan',pathField('path','作品目录',true)+textArea('multiple','更多目录（每行一个路径）',paths.join('\n'),3)+
-    '<p class="subtle">扫描会按学号、姓名及小组目录建立关联。手动关联会保留。</p>','扫描并匹配'));
+let folderGroupDraft=null;
+function folderGroupStart(){
+  showDialog('从文件夹生成分组',form('folder-group-read',select('section','默认教学班',offering().sections.map(s=>option(s.id,s.name,state.section)).join(''))+pathField('path','作品总文件夹或小组文件夹',true)+textArea('paths','更多小组文件夹（每行一个路径）','',3)+'<p class="subtle">无需先导入名单。读取后可全选小组，核对姓名、学号及班级。</p>','读取分组'),true);
 }
-const studentLabel = student => `${student.name} · ${student.number} · ${student.section_code}`;
+function folderGroupView(){
+ const d=folderGroupDraft;
+ showDialog('核对文件夹分组',`<form data-form="folder-group-confirm"><div class="toolbar">${btn('全选小组','folder-all')}${btn('取消全选','folder-none')}</div><div class="field-stack section-gap">${d.groups.map((g,i)=>`<section class="rubric-card"><label><input type="checkbox" name="group-${i}" ${g.selected===false?'':'checked'}> ${safe(g.label)} · ${g.files.length} 个文件</label>${field('number-'+i,'组号',g.number||'','type="number" min="1"')}${field('label-'+i,'小组名称',g.label)}<p class="subtle">${safe(g.class_source)} · ${safe(g.issues.join('；'))}</p>${g.members.map((m,j)=>`<div class="form-grid three">${field(`name-${i}-${j}`,'姓名',m.name)}${field(`id-${i}-${j}`,'学号（可稍后补齐）',m.number)}${select(`section-${i}-${j}`,'教学班',offering().sections.map(s=>option(s.id,s.name,m.section)).join(''))}</div>`).join('')}${btn('补充成员','folder-member',{data:`data-id="${i}"`})}<details><summary>作品列表</summary>${g.files.map(f=>`<p class="subtle">${safe(f.name)}</p>`).join('')}</details></section>`).join('')}</div><div class="form-error" role="alert"></div><div class="form-actions"><button type="submit" class="button primary">生成分组并进入评阅</button></div></form>`,true);
+}
+function readFolderGroupEdits(){
+ const form=$('[data-form="folder-group-confirm"]');if(!form)return;
+ const v=new FormData(form);
+ folderGroupDraft.groups.forEach((g,i)=>{g.selected=v.has('group-'+i);g.number=Number(v.get('number-'+i));g.label=String(v.get('label-'+i));g.members.forEach((m,j)=>{m.name=String(v.get(`name-${i}-${j}`));m.number=String(v.get(`id-${i}-${j}`));m.section=Number(v.get(`section-${i}-${j}`));});});
+}
+const studentLabel = student => `${student.name||'姓名待补'} · ${student.number||'学号待补'} · ${student.section_code}`;
 const reviewStudentOptions = selected => option('','请选择学生',selected)+state.review.students.map(s=>option(s.id,studentLabel(s),selected)).join('');
 
-function groupDialog(){
-  const data=state.review;
-  const studentOptions=reviewStudentOptions(null);
-  const groupOptions=option('','未分组')+data.groups.map(g=>option(g.id,g.label,state.group)).join('');
-  const details=data.groups.map(g=>`<tr><td>${safe(g.label)}</td><td>${g.members.length} 人 · ${g.members.filter(m=>m.expected).length} 人已确认</td><td>${g.issues.length?safe(g.issues.map(i=>`${i.identifier}（${i.reason}）`).join('、')):'—'}</td></tr>`).join('');
-  showDialog('管理分组',`<div class="panel"><div class="table-wrap"><table><thead><tr><th>小组</th><th>成员</th><th>名单问题</th></tr></thead><tbody>${details}</tbody></table></div></div><div class="form-grid"><div class="field-stack"><h3 class="muted-title">新建小组</h3>${form('group',field('label','小组名称','','required'),'建立小组')}</div><div class="field-stack"><h3 class="muted-title">调整学生分组</h3>${form('member',select('student','学生',studentOptions)+select('group','调整至',groupOptions),'保存分组')}</div></div><hr class="divider"><div class="toolbar group-import-heading"><h3 class="muted-title">导入学生分组名单</h3>${btn('从图片识别','group-image-open',{glyph:'upload'})}</div>${form('group-import',pathField('path','分组表（可选）')+textArea('text','或粘贴分组文本','',4,'第一组：学号、学号\n第二组：姓名、姓名')+'<p class="subtle">表格应包含小组列和学号或姓名列。已分组的学生按新名单调整。</p>','导入名单')}`,true);
+function groupDialog(groupId=0){
+  if(!state.section)return chooseReviewClass('groups');
+  const people=state.review.students.filter(item=>item.section_id===state.section);
+  const ids=new Set(people.map(item=>item.id));
+  const groups=state.review.groups.filter(group=>group.members.some(member=>ids.has(member.enrollment_id)));
+  const group=groups.find(item=>item.id===groupId);
+  const selected=new Set(group?.members.map(item=>item.enrollment_id)||[]);
+  showDialog('管理分组',`<div class="toolbar">${groups.map(item=>btn(item.label,'group-edit-members',{data:`data-id="${item.id}"`})).join('')}${btn('新建小组','group-edit-members')}</div>
+    ${form('group-members-save',`<input type="hidden" name="group" value="${group?.id||''}">`+field('label','小组名称',group?.label||'','required')+
+    `<div class="table-wrap field-stack">${people.map(person=>`<label><input type="checkbox" name="members" value="${person.id}" ${selected.has(person.id)?'checked':''}> ${safe(studentLabel(person))}</label>`).join('')}</div>`,group?'保存小组':'建立小组')}
+    <hr class="divider">${form('group-names-preview',textArea('text','粘贴分组名单','',4,'第一组：张三、李四'),'预览名单')}`,true);
 }
-let groupImageDraft, imageRecognition;
-
-function groupImageOpen(){
-  showDialog('从图片识别分组名单',form('group-image-read',`
-    <label class="label"><span>分组名单图片</span><input type="file" name="image" accept=".jpg,.jpeg,.png,image/jpeg,image/png" required></label>
-    <p class="subtle">支持 JPG、JPEG、PNG。请选用清晰照片或截图，图片在本机识别。</p><output id="group-image-progress" aria-live="polite"></output>`, '识别图片'));
+function chooseReviewClass(next){
+  showDialog('选择教学班',form('review-class-pick',`<input type="hidden" name="next" value="${next}">`+
+    select('section','教学班',offering().sections.map(section=>option(section.id,section.name)).join('')),'继续'));
 }
-function viewGroupImageDraft(rows){
-  const pending=rows.filter(row=>!row.skip&&row.status!=='可导入').length;
-  const count=rows.filter(row=>row.status==='可导入').length;
-  groupImageDraft.rows=rows;
-  showDialog('核对图片分组名单',`<form data-form="group-image-review"><div class="image-roster-grid">
-    <figure class="group-source"><figcaption><span>${safe(groupImageDraft.name)}</span>${btn('放大原图','group-image-zoom',{className:'small'})}</figcaption><div><img src="${safe(groupImageDraft.image)}" alt="分组名单原图"></div></figure>
-    <div class="field-stack group-image-fields">
-      <div class="toolbar">${tag(`${count} 条可导入`,'good')}${tag(`${pending} 条待核对`,pending?'warn':'')}${btn('添加组员','group-image-add',{className:'small',glyph:'plus'})}</div>
-      <div class="table-wrap image-roster-table"><table><thead><tr><th>识别内容和组名</th><th>学生</th><th>核对结果</th></tr></thead>
-      <tbody>${rows.map((row,i)=>`<tr data-image-row="${i}"><td><span class="row-title">${safe(row.identifier||'手动添加')}</span>
-        <input name="group-${i}" aria-label="第 ${i+1} 条组名" value="${safe(row.label)}" maxlength="80" list="image-known-groups"></td>
-        <td><select name="student-${i}" aria-label="第 ${i+1} 条学生">${reviewStudentOptions(row.student)}</select></td>
-        <td><span class="row-sub">${safe(row.status)}</span>
-        ${row.movable?`<label class="check-control"><input type="checkbox" name="move-${i}" ${row.allowMove?'checked':''}>确认从${safe(row.previousLabel)}调组</label>`:''}
-        <label class="check-control"><input type="checkbox" name="skip-${i}" ${row.skip?'checked':''}>跳过</label></td></tr>`).join('')}</tbody></table></div>
-      <datalist id="image-known-groups">${state.review.groups.map(group=>`<option value="${safe(group.label)}"></option>`).join('')}</datalist>
-      ${rows.length?'':'<p class="subtle">未识别到组员。可手动添加，或核对识别文字后重新解析。</p>'}
-      <details><summary>识别原文</summary>${textArea('ocr','修正原文后可重新解析',groupImageDraft.text,5)}
-      ${btn('按原文重新解析','group-image-reparse',{className:'small'})}</details>
-      <p id="image-draft-hint" class="subtle" aria-live="polite"></p></div></div>
-    <div class="form-error" role="alert"></div><div class="form-actions">${btn('取消','close')}
-    <button class="button" type="submit" name="check">重新核对</button>
-    <button class="button primary" type="submit" name="confirm" data-image-ready="${count>0&&!pending}" ${count>0&&!pending?'':'disabled'}>确认导入</button></div></form>`,true);
-}
-function editedImageRows(values){
-  return groupImageDraft.rows.map((row,i)=>{
-    const label=String(values.get(`group-${i}`)||'').trim(), student=Number(values.get(`student-${i}`))||null;
-    return {...row,label,student,skip:values.has(`skip-${i}`),
-      allowMove:label===row.label&&student===row.student&&values.has(`move-${i}`)};
-  });
-}
-function organizationChecks(){
-  const data=state.review;
-  const active=data.files.filter(f=>f.available);
-  const rows=[];
-  if(data.task.kind==='期末作品'&&data.task.requirements.includes('1920')){
-    for(const group of data.groups){
-      const files=active.filter(f=>f.group_id===group.id);
-      const videos=files.filter(f=>f.kind==='视频'&&!f.enrollment_id);
-      const notes=[];
-      if(!videos.length) notes.push('缺少共享视频');
-      if(videos.length>1) notes.push('多份视频，待确认');
-      if(!files.some(f=>f.kind==='分工表')) notes.push('未识别到独立分工表');
-      const recognized=group.members.filter(m=>files.some(f=>f.enrollment_id===m.enrollment_id&&f.kind==='PDF')).length;
-      if(recognized<group.members.length) notes.push(`${group.members.length-recognized} 人缺少已匹配的组内 PDF`);
-      if(group.issues.length) notes.push(`${group.issues.length} 条名单待核对`);
-      rows.push([group.label,notes.join('；')||'材料类型齐全']);
-    }
-  }
-  for(const file of data.files){
-    const issue=fileFlags(file);
-    if(isPending(file)) issue.unshift(file.match);
-    if(issue.length) rows.push([file.name,issue.join('；')]);
-  }
-  for(const section of offering().sections){
-    if(state.section && state.section!==section.id) continue;
-    const members=data.students.filter(s=>s.section_id===section.id);
-    const noFile=members.filter(s=>!active.some(f=>f.enrollment_id===s.id)).length;
-    const ungrouped=members.filter(s=>!data.groups.some(g=>g.members.some(m=>m.enrollment_id===s.id))).length;
-    if(section.expected!==null && members.length!==section.expected) rows.push([section.code,`名单 ${members.length} 人，课表 ${section.expected} 人`]);
-    if(noFile) rows.push([section.code,`${noFile} 人暂无关联的个人文件${data.groups.length?`，其中全班 ${ungrouped} 人未分组`:''}。核对该班提交范围后确认。`]);
-  }
-  return rows;
-}
+let pastedGroupText='';
 function isPending(file){
   return file.match.includes('待确认') || ['待','学号未匹配','学号与姓名冲突','学生','多个','重名'].some(term=>file.match.startsWith(term));
 }
-function checksDialog(){
-  const rows=organizationChecks();
-  showDialog('核对提交',`<div class="callout small">材料提示用于核对。视频是否播放正常，请在预览区确认。</div><div class="table-wrap section-gap"><table><thead><tr><th>对象</th><th>核对结果</th></tr></thead><tbody>${rows.map(([name,info])=>`<tr><td>${safe(name)}</td><td>${safe(info)}</td></tr>`).join('')}</tbody></table></div>${rows.length?'':empty('暂无待核对项目。')}`,true);
+function reviewClassGroups(){
+  const students=new Map(state.review.students.map(s=>[s.id,s.section_id]));
+  return state.review.groups.filter(g=>(g.section_id===state.section||(!g.section_id&&g.members.length))&&
+    g.members.every(m=>students.get(m.enrollment_id)===state.section));
 }
-function filesDialog(filter='pending'){
+function filesDialog(filter='all'){
   const data=state.review;
   const rows=data.files.filter(f=>filter==='all'||(filter==='pending'&&isPending(f))||(filter==='issues'&&fileFlags(f).length));
-  showDialog('匹配文件',`<div class="actions match-sources">${btn('选择作品文件','pick-work-files',{className:'primary',glyph:'folder'})}${btn('粘贴文件路径','work-paths')}${btn('扫描作品目录','scan')}</div>
+  showDialog('匹配文件',`<div class="actions match-sources">${workSelectionSources()}${btn('核对已有作品','work-audit')}</div>
   <div class="toolbar"><label class="label"><span>文件范围</span><select id="file-filter">${[['pending','待匹配'],['issues','技术或重复提示'],['all','全部文件']].map(([v,l])=>option(v,l,filter)).join('')}</select></label><span class="count">${rows.length} 个文件</span></div><div class="table-wrap section-gap"><table><thead><tr><th>文件</th><th>当前关联</th><th>操作</th></tr></thead><tbody>${rows.map(f=>`<tr><td><span class="row-title">${safe(f.name)}</span><span class="row-sub">${safe(f.kind)}${f.available?'':' · 原件不可用'}</span></td><td>${safe(data.students.find(s=>s.id===f.enrollment_id)?.name || data.groups.find(g=>g.id===f.group_id)?.label || '—')}<span class="row-sub">${safe(f.match)}</span></td><td>${btn('编辑关联','file-match',{className:'small',data:`data-id="${f.id}"`})}</td></tr>`).join('')}</tbody></table></div>${rows.length?'':empty('当前范围内没有文件。')}`,true);
 }
-let workSelection;
-async function workSelectionPreview(paths,task,panel){
-  const {rows}=await api('work-selection-preview',{task,paths});
-  if(!dialog.open||!panel.isConnected||task!==state.task) return;
-  workSelection={task,rows};
+let workSelection=null,workSelectionBusy=false;
+const workSelectionPageSize=100;
+function workSelectionSources(append=false){
+  return btn('选择作品','work-choose',{className:'primary',data:append?'data-append="1"':''})+
+    btn('匹配分组','work-match-groups');
+}
+function workSelectionWarnings(warnings){
+  if(!warnings.length) return '';
+  return `<details class="work-warnings"><summary>读取提示：${warnings.map(w=>safe(w.kind)+' '+w.count+' 项').join('；')}</summary>${warnings.map(w=>`<p><strong>${safe(w.kind)} · ${w.count} 项</strong></p>${w.examples.map(e=>`<p class="subtle">${safe(e.path)}${e.error?' · '+safe(e.error):''}</p>`).join('')}`).join('')}</details>`;
+}
+function workSelectionView(){
+  const draft=workSelection;if(!draft) return;
+  const {rows}=draft,pages=Math.max(1,Math.ceil(rows.length/workSelectionPageSize));
+  draft.page=Math.max(0,Math.min(draft.page,pages-1));
+  const start=draft.page*workSelectionPageSize,visible=rows.slice(start,start+workSelectionPageSize);
+  const selected=rows.filter(r=>r.selected&&!r.saved).length,failed=rows.filter(r=>r.error).length;
   showDialog('确认作品匹配',`<form data-form="work-selection-confirm"><div class="field-stack">
-    <p class="subtle">可修改小组和学生。两个关联都留空的作品可先保存为待匹配。</p>
-    <div class="table-wrap work-selection-table"><table><thead><tr><th>作品</th><th>小组</th><th>学生</th><th>匹配结果</th></tr></thead>
-    <tbody>${rows.map((row,i)=>`<tr><td><span class="row-title" title="${safe(row.path)}">${safe(row.name)}</span><span class="row-sub">${safe(row.kind)}${row.baseline?' · 已登记':''}</span></td>
-      <td><select name="group-${i}" aria-label="第 ${i+1} 个作品的小组">${option('','无')}${state.review.groups.map(g=>option(g.id,g.label,row.group)).join('')}</select></td>
-      <td><select name="student-${i}" aria-label="第 ${i+1} 个作品的学生">${option('','无')}${state.review.students.map(s=>option(s.id,studentLabel(s),row.student)).join('')}</select></td>
-      <td>${safe(row.status)}${row.baseline?.[4]?'<span class="row-sub">已有手动关联</span>':''}</td></tr>`).join('')}</tbody></table></div>
-    <div class="form-error" role="alert"></div></div><div class="form-actions">${btn('取消','files')}
-      <button type="submit" class="button primary">确认保存 ${rows.length} 个作品</button></div></form>`,true);
+    <div class="actions match-sources">${workSelectionSources(true)}</div>
+    <p class="subtle">包含所有子文件夹的视频和配套材料。可修改推荐关联；无法识别的作品可先登记为待匹配。原件保留在原位置。</p>
+    ${workSelectionWarnings(draft.warnings)}
+    <div class="toolbar work-selection-toolbar">${btn('全选','work-select-all')}${btn('取消全选','work-select-none')}<span id="work-selection-count" class="count">已选 ${selected} / ${rows.length} 个文件</span></div>
+    ${draft.completed||failed?`<p class="callout ${failed?'warn':'small'}" role="status">已登记 ${draft.completed} 个；失败 ${failed} 个。${failed?'失败项的选择和修改已保留，请重新核对后再保存。':''}</p>`:''}
+    <div id="work-selection-progress" class="subtle" role="status" aria-live="polite"></div>
+    <div class="table-wrap work-selection-table"><table><thead><tr><th>选择</th><th>作品及相对目录</th><th>小组</th><th>学生</th><th>匹配结果</th></tr></thead>
+    <tbody>${visible.map((row,n)=>{
+      const i=start+n,disabled=row.saved?' disabled':'';
+      return `<tr><td><input type="checkbox" data-work-row="${i}" data-work-field="selected" aria-label="选择${safe(row.name)}" ${row.selected&&!row.saved?'checked':''}${disabled}></td>
+      <td><span class="row-title" title="${safe(row.path)}">${safe(row.name)}</span><span class="row-sub work-relative">${safe(row.relative||row.path)}</span><span class="row-sub">${safe(row.kind)}${row.baseline?' · 已登记':''}</span></td>
+      <td><select data-work-row="${i}" data-work-field="group" aria-label="第 ${i+1} 个作品的小组"${disabled}>${option('','无',row.group)}${reviewClassGroups().map(g=>option(g.id,g.label,row.group)).join('')}</select></td>
+      <td><select data-work-row="${i}" data-work-field="student" aria-label="第 ${i+1} 个作品的学生"${disabled}>${option('','无',row.student)}${state.review.students.filter(s=>s.section_id===state.section).map(s=>option(s.id,studentLabel(s),row.student)).join('')}</select></td>
+      <td><span data-work-status>${row.saved?tag('已登记','good'):row.group!==row.originalGroup||row.student!==row.originalStudent?'已手动调整':safe(row.status)}</span>${row.baseline?.[4]?'<span class="row-sub">已有手动关联</span>':''}${row.error?`<span class="row-sub material-warning" role="alert">${safe(row.error)}</span>`:''}</td></tr>`;
+    }).join('')}</tbody></table>${rows.length?'':empty('未发现可读取的作品文件，可查看读取提示或继续选择文件夹。')}</div>
+    <div class="toolbar work-selection-pagination">${btn('上一页','work-select-page',{data:`data-id="${draft.page-1}"`+(draft.page===0?' disabled':'')})}<span>第 ${draft.page+1} / ${pages} 页 · 每页 100 条</span>${btn('下一页','work-select-page',{data:`data-id="${draft.page+1}"`+(draft.page>=pages-1?' disabled':'')})}</div>
+    <div class="form-error" role="alert"></div></div><div class="form-actions">${failed?btn('重新核对失败项','work-select-recheck'):''}${btn(draft.completed?'完成':'取消','work-select-done')}
+      <button type="submit" class="button primary" ${selected?'':'disabled'}>确认保存 ${selected} 个作品</button></div></form>`,true);
+}
+function workSelectionCount(){
+  const count=workSelection.rows.filter(r=>r.selected&&!r.saved).length;
+  $('#work-selection-count').textContent=`已选 ${count} / ${workSelection.rows.length} 个文件`;
+  const submit=$('[data-form="work-selection-confirm"] button[type="submit"]');
+  submit.disabled=!count||workSelectionBusy;submit.textContent=`确认保存 ${count} 个作品`;
+}
+async function workSelectionPreview(paths,task,panel,append=false){
+  if(workSelectionBusy) return;
+  const prior=append?workSelection:null,section=state.section;
+  const originalLabel=panel.tagName==='BUTTON'?panel.innerHTML:null;
+  if(originalLabel!==null)panel.textContent='正在读取所有子文件夹…';
+  workSelectionBusy=true;
+  try{
+    const result=await api('work-selection-preview',{task,paths,section:state.section});
+    if(!dialog.open||!panel.isConnected||task!==state.task||section!==state.section) return;
+    const rows=prior?.rows||[],known=new Set(rows.map(r=>r.path));
+    for(const row of result.rows){
+      if(known.has(row.path))continue;
+      rows.push({...row,originalGroup:row.group,originalStudent:row.student,selected:panel.dataset.action!=='work-audit',saved:false,error:''});known.add(row.path);
+    }
+    workSelection=prior||{task,section,rows,page:0,warnings:[],completed:0};
+    workSelection.warnings.push(...(result.warnings||[]));
+    workSelectionView();
+  }finally{workSelectionBusy=false;if(originalLabel!==null&&panel.isConnected)panel.innerHTML=originalLabel;}
+}
+async function workSelectionRecheck(){
+  const draft=workSelection,failed=draft.rows.filter(r=>r.error);if(!failed.length)return;
+  workSelectionBusy=true;
+  try{
+    const result=await api('work-selection-preview',{task:draft.task,section:draft.section,paths:failed.map(r=>r.path)});
+    const fresh=new Map(result.rows.map(r=>[r.path,r]));
+    for(const row of failed){
+      const found=fresh.get(row.path);if(!found)continue;
+      const edited=row.group!==row.originalGroup||row.student!==row.originalStudent;
+      const group=edited?row.group:found.group,student=edited?row.student:found.student;
+      Object.assign(row,found,{group,student,originalGroup:found.group,originalStudent:found.student,error:''});
+    }
+    draft.warnings.push(...(result.warnings||[]));workSelectionView();
+  }finally{workSelectionBusy=false;}
+}
+async function saveWorkSelection(){
+  if(workSelectionBusy)return;
+  const draft=workSelection,selected=draft.rows.filter(r=>r.selected&&!r.saved);if(!selected.length)throw new Error('请勾选要保存的作品。');
+  workSelectionBusy=true;
+  const controls=$$('button,input,select',dialog);controls.forEach(c=>c.disabled=true);
+  let processed=0;
+  try{
+    for(let offset=0;offset<selected.length;offset+=200){
+      const chunk=selected.slice(offset,offset+200),progress=$('#work-selection-progress');
+      progress.textContent=`正在登记 ${processed} / ${selected.length} 个作品，请稍候…`;
+      try{
+        const result=await api('work-selection-confirm',{task:draft.task,section:draft.section,partial:true,rows:chunk.map(row=>({path:row.path,section:row.section,baseline:row.baseline,group:row.group,student:row.student,edited:row.group!==row.originalGroup||row.student!==row.originalStudent}))});
+        const saved=new Set(result.saved),failures=new Map(result.failed.map(r=>[r.path,r.error]));
+        for(const row of chunk){
+          if(saved.has(row.path)){row.saved=true;row.selected=false;row.error='';draft.completed++;}
+          else row.error=failures.get(row.path)||'未收到保存确认，请重新核对。';
+        }
+      }catch(error){for(const row of chunk)row.error=error.message;}
+      processed+=chunk.length;progress.textContent=`已处理 ${processed} / ${selected.length} 个作品`;
+    }
+    try{await loadReview(draft.task);draw();}catch{message('文件已处理，页面刷新失败，请稍后刷新查看',true);}
+  }finally{
+    workSelectionBusy=false;
+    draft.rows=draft.rows.filter(row=>row.error);
+    if(draft.rows.length)workSelectionView();
+    else{workSelection=null;folderGroupDraft=null;dialog.close();message('本次匹配已保存');}
+  }
 }
 function fileDialog(id){
   const data=state.review;
@@ -1079,8 +1454,19 @@ function fileDialog(id){
 }
 function applyScoreChanges(target){
   if(!state.draft) return;
+  if(state.draft.report){
+    if(target.matches('[data-report-adjustment]')){
+      if(!target.checkValidity()||target.value==='')return;
+      state.draft.adjustment=Number(target.value);
+      for(const input of $$('[data-report-adjustment]'))if(input!==target)input.value=target.value;
+      const film=state.review.films.find(row=>row.group_id===state.group).official;
+      $('#report-result').textContent=reportResult(film.total*100/film.rubric.max,state.draft.adjustment);
+    }else if(target.name==='report-note')state.draft.note=target.value;
+    else return;
+    state.draft.dirty=true;scheduleReviewScore();return;
+  }
   if(target.name==='note'&&target.closest('#score-form')){
-    state.draft.note=target.value;state.draft.dirty=true;refreshAppraisal();
+    state.draft.note=target.value;state.draft.dirty=true;scheduleReviewScore();refreshAppraisal();
   }
   if(target.matches('[data-score-index]')){
     setValue(+target.dataset.scoreIndex,Number(target.value),Number(target.max));
@@ -1089,12 +1475,12 @@ function applyScoreChanges(target){
     const result=gradeOptions();
     const index=+target.dataset.overallChoice;
     state.draft.overallChoices=result.overall.filter((word,i)=>i===index?target.checked:state.draft.overallChoices.includes(word));
-    state.draft.dirty=true;
+    state.draft.dirty=true;scheduleReviewScore();
     refreshAppraisal();
   }
   if(target.matches('[data-choice]')){
     state.draft.choices[+target.dataset.choice]=target.value;
-    state.draft.dirty=true;
+    state.draft.dirty=true;scheduleReviewScore();
     refreshAppraisal();
   }
 }
@@ -1102,12 +1488,58 @@ function setValue(index,value,max){
   if(!Number.isFinite(value)||value<0||value>max) throw new Error(`请输入 0 至 ${max} 之间的分数。`);
   if(index<0) state.draft.score=value;
   else state.draft.parts[index]=value;
-  state.draft.dirty=true;
+  state.draft.dirty=true;scheduleReviewScore();
   const output=$(`#score-value-${index}`);
   if(output) output.textContent=`${natural(value)} / ${natural(max)}`;
   refreshScoreWords();
 }
+let reviewSaveTimer, reviewSaveRequest;
+function reviewSaveStatus(status, retry=false){
+  const output=$('#review-save-status');
+  if(output)output.textContent=status;
+  const button=$('[data-action="review-retry"]');
+  if(button)button.hidden=!retry;
+}
+function scheduleReviewScore(){
+  clearTimeout(reviewSaveTimer);
+  reviewSaveTimer=setTimeout(()=>flushReviewScore(),800);
+}
+async function flushReviewScore(){
+  clearTimeout(reviewSaveTimer);
+  if(reviewSaveRequest){const ok=await reviewSaveRequest;return ok?flushReviewScore():false;}
+  const draft=state.draft;
+  if(!draft?.dirty||state.page!=='review-final')return true;
+  const appraisal=draft.report?null:gradeOptions();
+  if(draft.report?draft.adjustment===null:!appraisal||(!draft.reportConfig&&!draft.overallChoices.length)){reviewSaveStatus('待完善');return true;}
+  const {student,group,score}=activeScoringContext();
+  const payload=draft.report?{
+    task:state.task,student:student.id,film_group:group.id,
+    film_revision:state.review.films.find(row=>row.group_id===group.id).revision,
+    film_adjustment:draft.adjustment,note:draft.note,version:score?.revision||0
+  }:{task:state.task,student:student?.id||null,group:student?null:group?.id||null,
+    score:draft.score,parts:[...draft.parts],note:draft.note,overall_choices:[...draft.overallChoices],
+    choices:[...(appraisal.sets.length?draft.choices:draft.overallChoices)],keep_imported_total:appraisal.imported,
+    version:score?.revision||0};
+  draft.dirty=false;reviewSaveStatus('保存中');
+  reviewSaveRequest=(async()=>{
+    try{
+      if(draft.reportConfig){
+        const saved=await api('report-review-save',{...payload,config_revision:draft.reportConfig.revision??0});
+        state.review.reports=state.review.reports.filter(item=>item.enrollment_id!==saved.enrollment_id).concat(saved);
+      }else{
+        const saved=await api('score',payload);
+        state.review.scores=state.review.scores.filter(item=>item.id!==saved.id).concat(saved);
+      }
+      reviewSaveStatus(draft.dirty?'待保存':'已保存');return true;
+    }catch(error){draft.dirty=true;reviewSaveStatus('保存失败：'+error.message,true);return false;}
+  })();
+  const ok=await reviewSaveRequest;reviewSaveRequest=null;
+  if(ok&&draft.dirty)return flushReviewScore();
+
+  return ok;
+}
 function leaveDraft(){
+  if(workSelectionBusy) return false;
   if(state.gradeSaving||state.assignmentSaving) return false;
   if(state.gradeEdits.size && !confirm('成绩登记表有未保存的修改。放弃这些修改并继续？')) return false;
   if(assignmentChangeCount() && !confirm('成绩或综合点评有未保存的修改。放弃这些修改并继续？')) return false;
@@ -1179,13 +1611,40 @@ async function copyGrades(){
 async function handleButton(button){
   const {action,id,project,page,group}=button.dataset;
   const number=Number(id);
+  if(workSelectionBusy) return message('正在读取或保存作品，请稍候');
   if(coverBusy&&(action==='close'||action.startsWith('cover-copy'))) return message('正在处理材料，请稍候');
   if(materialBatchSaving&&(action.startsWith('material-')||action==='close')) return message('正在生成文件，请稍候');
-  if(['navigate','home','courses','review-course','review-section','task-review','select-group','select-student','grade-section','grade-review','grade-assignment-review'].includes(action)&&!leaveDraft()) return;
+  if(['navigate','home','courses','review-course','review-section','task-review','select-group','select-student','grade-section','grade-review','grade-assignment-review'].includes(action)&&!(await flushReviewScore()&&leaveDraft())) return;
   if(['plan','roster','attendance-rule','attendance-upload'].includes(action) && (state.gradeSaving || state.gradeEdits.size)) {
     throw new Error('请先保存成绩修改。');
   }
+  if(state.page==='review-final'&&$('#film-panel')&&['navigate','home','courses','review-course','review-section','task-review','grade-section','select-group','select-student','export-appraisals'].includes(action)&&!await saveFilm())return;
   switch(action){
+    case 'film-label':
+      if(Object.hasOwn(filmDraft.labels,id))delete filmDraft.labels[id];
+      else filmDraft.labels[id]={locked:null};
+      return filmChanged();
+    case 'film-regenerate':
+      if(confirm('使用当前标签和补充评价重新生成？')){filmDraft.manual=null;filmChanged();}return;
+    case 'film-seek': {
+      const video=$('.film-video video');if(video)video.currentTime=Math.max(0,Math.min(video.duration||Infinity,video.currentTime+number));return;
+    }
+    case 'film-confirm':
+    case 'film-next':
+      if(filmRequest)return;
+      if(await saveFilm(true)){
+        if(filmDraft.dirty){await saveFilm();return;}
+        if(action==='film-next'){
+          const groups=filmGroups(),start=groups.findIndex(g=>g.id===filmDraft.group);
+          const next=groups.slice(start+1).concat(groups.slice(0,start)).find(g=>filmStatus(g)!=='已完成'&&filmVideos(g).length);
+          if(next){state.group=next.id;state.student=0;}
+          else message(groups.every(g=>filmStatus(g)==='已完成')?'小组成片评阅已完成，可进入个人创作报告。':'暂无可评阅的下一组，请检查异常文件。');
+        }
+        draw();
+      }return;
+    case 'settings-check':appSettings=await api('app-settings-check',{force:true});return draw();
+    case 'settings-backup':appSettings=await api('app-settings-backup',{});draw();return message('备份已完成');
+    case 'settings-install':appSettings=await api('app-settings-install',{});draw();return message('备份已完成，已打开官方发布页');
     case 'platform-run':
       await api('platform-task',{platform:button.dataset.platform,action:button.dataset.operation,task:Number(button.dataset.taskId)||null});
       await loadPlatforms();return;
@@ -1241,7 +1700,7 @@ async function handleButton(button){
       input.focus();
       return;
     }
-    case 'export-appraisals': return exportAppraisals(state.section);
+    case 'export-appraisals': if(await flushReviewScore()&&leaveDraft()) return exportAppraisals(state.section);return;
     case 'assignment-import':
       if(state.assignmentSaving||assignmentChangeCount()) throw new Error('请先保存修改，再导入成绩。');
       return showAssignmentUpload();
@@ -1275,7 +1734,7 @@ async function handleButton(button){
     case 'academic-portal': return showDialog('设置教务系统网址',form('academic-portal',
       field('url','学校教务系统网址',state.overview.academicPortal,'type="url" placeholder="https://"')));
     case 'schedule': return scheduleDialog();
-    case 'close': return dialog.close();
+    case 'close': if(!backToNewTask())dialog.close();return;
     case 'document-page': return drawDocument(button.closest('[data-document]'),number);
     case 'choose-course': state.offering=number; return draw();
     case 'review-course': state.task=0; return navigate('review-final',{course:number});
@@ -1310,6 +1769,7 @@ async function handleButton(button){
     case 'refresh-project': await reload(); draw(); return message('归档进度已更新');
     case 'open-archive': return api('open-archive',{});
     case 'archive-location': return archiveLocationDialog();
+    case 'work-open-location': return api('work-open-location',{task:state.task,file:number});
     case 'open-project': return api('open-project',{project:+project,number:id});
     case 'material': {
       const material=sectionBy(state.project).materials.find(m=>m.number===id);
@@ -1328,7 +1788,54 @@ async function handleButton(button){
     case 'task-edit':
       if(isReviewPage(state.page)&&state.draft?.dirty) throw new Error('请先保存当前评分，再编辑评分标准。');
       return taskDialog(number||0);
+    case 'task-prompt':
+    case 'task-new-document':
+      readTaskEditor();
+      newTaskDraft=taskEditor;
+      return action==='task-prompt'?taskPromptDialog():taskImportDialog();
+    case 'task-new-back': return backToNewTask();
+    case 'task-prompt-copy':
+      try{await navigator.clipboard.writeText(taskPrompt);}
+      catch{
+        const input=$('#task-prompt',dialog);
+        input.focus();
+        input.select();
+        return message('浏览器暂时无法复制，已选中全文，可手动复制。',true);
+      }
+      return message('已复制提示词模板');
     case 'task-document': return taskImportDialog(number||0,offering().tasks.find(t=>t.id===number)?.kind || '');
+    case 'standard-edit': {
+      const back=Boolean($('[data-form="task"]',dialog));
+      const task=offering().tasks.find(item=>item.id===number);
+      if(back)readTaskEditor();
+      return openStandardEditor(task,button.dataset.scope,back);
+    }
+    case 'standard-import': {
+      readStandardEditor();
+      return showDialog('导入 '+standardNames[standardEditor.scope],form('standard-document',`
+        <p class="subtle">请选择带「评分维度」「档次」及各维度细分指标表的 Word 文档。档次表应含「${standardEditor.scope==='film'?'成片总分':'报告总分'}」或「总分」列。</p>
+        <label class="label"><span>选择 Word 文件（最大 16 MB）</span><input type="file" name="file" accept=".doc,.docx" required></label>
+        <div>${btn('返回评分标准','standard-resume',{className:'small'})}</div>`,'开始识别'));
+    }
+    case 'standard-resume': return drawStandardEditor();
+    case 'standard-change': return standardEditorChange(button);
+    case 'standard-back': return drawTaskEditor();
+    case 'standard-view': return viewStandard(button.dataset.scope);
+    case 'toggle-final-adjustment': {
+      if(!await flushReviewScore()||!leaveDraft())return;
+      const key=adjustmentKey(reviewContext());
+      finalAdjustmentKey=finalAdjustmentKey===key?null:key;
+      state.draft=null;
+      return draw();
+    }
+    case 'standard-course': {
+      if($('#film-panel')&&!await saveFilm())return;
+      if(!await flushReviewScore()||!leaveDraft())return;
+      const task=state.task;
+      dialog.close();
+      await navigate('courses');
+      return taskDialog(task);
+    }
     case 'add-level': case 'remove-level': case 'add-dimension': case 'remove-dimension': {
       readTaskEditor();
       const rubric=taskEditor.rubric;
@@ -1353,47 +1860,63 @@ async function handleButton(button){
       if(result.path) button.closest('.inline-field').querySelector('input').value=result.path;
       return;
     }
-    case 'scan': return scanDialog();
+    case 'scan':
+    case 'folder-groups': return folderGroupStart();
+    case 'folder-all':
+    case 'folder-none':
+      $$('[data-form="folder-group-confirm"] input[type=checkbox]').forEach(c=>c.checked=action==='folder-all');return;
+    case 'folder-member':
+      readFolderGroupEdits();folderGroupDraft.groups[number].members.push({key:'manual-'+Date.now(),name:'',number:'',section:folderGroupDraft.section});return folderGroupView();
     case 'groups': return groupDialog();
-    case 'group-image-open': return groupImageOpen();
-    case 'group-image-zoom': {
-      const zoomed=button.closest('figure').classList.toggle('zoomed');
-      button.textContent=zoomed?'缩小原图':'放大原图';
-      button.title=button.textContent;
+    case 'group-edit-members': return groupDialog(number||0);
+    case 'work-match-groups':
+      if(!await flushReviewScore())return;
+      return state.section?folderGroupStart():chooseReviewClass('match');
+    case 'work-picker-select-all':
+      $$('input[name="paths"]',button.closest('form')).forEach(input=>{input.checked=true;});
       return;
+    case 'work-choose': {
+      const {paths}=await api('pick-work-folders',{});
+      if(!paths.length||!button.isConnected)return;
+      const result=await api('work-picker-list',{paths});
+      return showDialog('选择作品',form('work-picker-confirm',
+        `<input type="hidden" name="append" value="${button.dataset.append||''}"><div class="table-wrap field-stack">`+
+        result.items.map(item=>`<label style="padding-left:${item.depth*14}px"><input type="checkbox" name="paths" value="${safe(item.path)}"> ${item.directory?'📁 ':''}${safe(item.name)}</label>`).join('')+'</div>','加入所选作品').replace('<button class="button primary" type="submit">',
+          btn('全选','work-picker-select-all')+'<button class="button primary" type="submit">'),true);
     }
-    case 'group-image-add': {
-      const form=button.closest('form');
-      const rows=editedImageRows(new FormData(form));
-      viewGroupImageDraft([...rows,{label:rows.at(-1)?.label||'',identifier:'',student:null,status:'请选择学生'}]);
-      $(`[name="group-${rows.length}"]`,dialog).focus();
-      return;
+    case 'review-retry': return flushReviewScore();
+    case 'review-next': if(await flushReviewScore()&&leaveDraft()){advanceStudent();draw();}return;
+    case 'work-audit': {
+      const groups=new Set(reviewClassGroups().map(g=>g.id));
+      const paths=state.review.files.filter(f=>f.available&&(!f.group_id||groups.has(f.group_id)||
+        state.review.groups.some(g=>g.id===f.group_id&&!g.section_id))).map(f=>f.path);
+      return workSelectionPreview(paths,state.task,button);
     }
-    case 'group-image-reparse': {
-      const current=groupImageDraft;
-      const text=button.closest('form').elements.ocr.value;
-      const {rows}=await api('group-image-preview',{task:current.task,text});
-      if(!dialog.open||!button.isConnected) return;
-      current.text=text;
-      return viewGroupImageDraft(rows);
-    }
-    case 'checks': return checksDialog();
-    case 'files': return filesDialog();
-    case 'work-paths': return showDialog('粘贴作品文件路径',form('work-paths',
-      textArea('paths','每行一个作品文件的完整路径','',6),'预览匹配'));
+    case 'files': return state.section?filesDialog():chooseReviewClass('files');
+    case 'work-paths': return showDialog('粘贴作品文件或文件夹路径',form('work-paths',
+      `<input type="hidden" name="append" value="${button.dataset.append||''}">`+textArea('paths','每行一个文件或文件夹的完整路径，文件夹会读取所有子目录','',6),'预览匹配').replace('data-action="close"',button.dataset.append?'data-action="work-select-back"':'data-action="close"'));
+    case 'work-select-back': return workSelectionView();
+    case 'work-select-done': workSelection=null;return filesDialog('all');
+    case 'work-select-all':
+    case 'work-select-none':
+      for(const row of workSelection.rows)if(!row.saved)row.selected=action==='work-select-all';
+      return workSelectionView();
+    case 'work-select-page': workSelection.page=number;return workSelectionView();
+    case 'work-select-recheck': return workSelectionRecheck();
+    case 'pick-work-folders':
     case 'pick-work-files': {
       const task=state.task;
-      const {paths}=await api('pick-work-files',{});
-      if(paths.length&&dialog.open&&button.isConnected) return workSelectionPreview(paths,task,button);
+      const {paths}=await api(action,{});
+      if(paths.length&&dialog.open&&button.isConnected) return workSelectionPreview(paths,task,button,button.dataset.append==='1');
       return;
     }
-    case 'file-match': return fileDialog(number);
+    case 'file-match': return workSelectionPreview([state.review.files.find(f=>f.id===number).path],state.task,button);
     case 'select-group': state.group=number;state.student=0;state.file=0;state.draft=null;return draw();
     case 'select-student': state.student=number;state.group=Number(group)||0;state.file=0;state.draft=null;return draw();
     case 'apply-reference': {
       const previous=state.draft, ctx=reviewContext();
       if(ctx.score&&!confirm('将小组参考分填入当前评分表？原成绩会保留在评分历史中。')) return;
-      state.draft=createDraft(ctx,true);
+      state.draft=createDraft(ctx,true);scheduleReviewScore();
       state.draft.note=previous.note;
       if(ctx.data.task.mode==='分项评分') state.draft.parts=state.draft.parts.map((part,i)=>part??previous.parts[i]??null);
       return draw();
@@ -1401,7 +1924,7 @@ async function handleButton(button){
     case 'set-number': {
       const input=$(`[data-score-index="${number}"]`);
       if(!input) return;
-      return showDialog('输入分数',form('score-number',`<input type="hidden" name="index" value="${number}">${field('value',`${input.getAttribute('aria-label')}（满分 ${input.max}）`,number<0?state.draft.score:state.draft.parts[number],`type="number" min="0" max="${input.max}" step="0.01" required`)}`,'应用分数'));
+      return showDialog('输入分数',form('score-number',`<input type="hidden" name="index" value="${number}">${field('value',`${input.getAttribute('aria-label')}（满分 ${input.max}）`,number<0?state.draft.score:state.draft.parts[number],`type="number" min="0" max="${input.max}" step="1" inputmode="numeric" required`)}`,'应用分数'));
     }
     case 'history': {
       const versions=await api(`history?id=${number}`);
@@ -1430,6 +1953,7 @@ async function submitForm(target, submitter){
   const optionalId=name=>Number(value(name))||null;
   let result,status;
   switch(type){
+    case 'app-settings-save':appSettings=await api(type,{auto_check:values.has('auto_check'),auto_backup:values.has('auto_backup')});draw();return message('设置已保存');
     case 'cover-copy-preview': {
       coverDraft={...coverDraft,source_section:+value('source_section'),source_mode:value('source_mode'),source_text:value('source_text')};
       if(coverDraft.source_mode==='upload'){
@@ -1494,58 +2018,73 @@ async function submitForm(target, submitter){
       await reload();dialog.close();draw();return message('当前文件已替换，可在 Office/WPS 中编辑并核对材料状态');
     }
 
-    case 'work-paths': return workSelectionPreview(value('paths').split(/\r?\n/).map(path=>path.trim()).filter(Boolean),state.task,target);
-    case 'work-selection-confirm': {
-      const {task,rows}=workSelection;
-      result=await api(type,{task,rows:rows.map((row,i)=>{
-        const group=optionalId(`group-${i}`),student=optionalId(`student-${i}`);
-        return {path:row.path,baseline:row.baseline,group,student,edited:group!==row.group||student!==row.student};
-      })});
-      await loadReview();draw();
-      if(dialog.open&&target.isConnected) filesDialog('all');
-      return message(`已登记 ${result.files} 个作品`);
+    case 'review-class-pick':
+      state.section=+value('section');await loadReview(state.task,true);draw();
+      return value('next')==='groups'?groupDialog():value('next')==='files'?filesDialog():folderGroupStart();
+    case 'group-members-save': {
+      const members=values.getAll('members').map(Number), group=optionalId('group');
+      if(state.review.groups.some(item=>item.id!==group&&item.members.some(m=>members.includes(m.enrollment_id)))&&
+         !confirm('部分成员已有小组。确认移组并移动个人报告？'))return;
+      const saved=await api(type,{task:state.task,section:state.section,group,label:value('label'),members});
+      await loadReview();draw();return groupDialog(saved.id);
     }
-    case 'group-image-read': {
-      const file=values.get('image'),task=state.task;
-      const format=/\.(jpe?g|png)$/i.exec(file?.name||'');
-      if(!format||!file.size||file.size>16*1024*1024) throw new Error('请选择 16 MB 以内的 JPG、JPEG 或 PNG 图片。');
-      const run=new AbortController();
-      imageRecognition=run;
-      const progress=$('#group-image-progress',target);
-      progress.textContent='正在加载本地识别组件…';
+    case 'group-names-preview': {
+      pastedGroupText=value('text');
+      const {rows}=await api(type,{task:state.task,section:state.section,text:pastedGroupText});
+      return showDialog('核对分组名单',form('group-names-confirm',rows.map((row,i)=>
+        `<p>${safe(row.label)} · ${safe(row.name)} · ${row.candidates.length?'已有成员':'将建立待核对成员'}</p>`+
+        (row.candidates.length>1?select('choice-'+i,'选择同名成员',option('','请选择')+
+          row.candidates.map(person=>option(person.id,studentLabel(person))).join('')):'')).join('')+
+        '<p>确认后，已有分组的成员及其个人报告会随名单调整。</p>','确认名单'),true);
+    }
+    case 'group-names-confirm': {
+      const choices=Object.fromEntries([...values].filter(([key])=>key.startsWith('choice-')).map(([key,id])=>[key.slice(7),+id]));
+      await api(type,{task:state.task,section:state.section,text:pastedGroupText,choices});
+      await loadReview();draw();return groupDialog();
+    }
+    case 'folder-group-read': {
+      const section=Number(value('section'));
+      const candidates=workSelection?.section===section?workSelection.rows.filter(r=>r.selected).map(r=>r.path):[];
+      folderGroupDraft={...await api('work-group-preview',{task:state.task,section,paths:[value('path'),...value('paths').split(/\r?\n/),...candidates].filter(Boolean)}),section};
+      if(!folderGroupDraft.groups.length)throw new Error('未发现可读取的小组文件夹。');
+      return folderGroupView();
+    }
+    case 'folder-group-confirm': {
+      if(!await flushReviewScore())return;
+      readFolderGroupEdits();
+      const selected=folderGroupDraft.groups.filter(group=>group.selected);
+      if(selected.some(group=>group.issues.some(issue=>issue.includes('同组号')))&&
+         !confirm('多个目录使用同一组号。确认按所选班级和组号合并？'))return;
+      workSelectionBusy=true;
       try{
-        const {recognizeGroupImage}=await import('/group-image.js');
-        const text=await recognizeGroupImage(file,percent=>{
-          if(percent!==null) progress.textContent=`正在识别图片… ${percent}%`;
-        },run.signal);
-        if(!dialog.open||!target.isConnected||task!==state.task) return;
-        const {rows}=await api('group-image-preview',{task,text});
-        const image=`data:image/${format[1].toLowerCase()==='png'?'png':'jpeg'};base64,${await readUpload(file)}`;
-        if(!dialog.open||!target.isConnected||task!==state.task) return;
-        groupImageDraft={task,name:file.name,text,image};
-        return viewGroupImageDraft(rows);
-      }catch(error){
-        if(!run.signal.aborted) throw error;
-      }finally{
-        if(imageRecognition===run) imageRecognition=null;
-        progress.textContent='';
-      }
+        const result=await api('work-group-confirm',{task:state.task,section:folderGroupDraft.section,groups:selected});
+        let saved=0;
+        const failed=[];
+        for(let i=0;i<result.files.length;i+=200){
+          submitter.textContent=`正在关联 ${i} / ${result.files.length} 份作品…`;
+          const rows=result.files.slice(i,i+200);
+          try{
+            const batch=await api('work-selection-confirm',{task:state.task,section:folderGroupDraft.section,rows,partial:true});
+            saved+=batch.files;
+            failed.push(...batch.failed);
+          }catch(error){
+            failed.push(...rows.map(row=>({path:row.path,error:error.message})));
+          }
+        }
+        state.section=folderGroupDraft.section;
+        const section=state.section;
+        workSelection=failed.length?{task:state.task,section,rows:failed.map(f=>({...f,selected:true}))}:null;
+        folderGroupDraft=null;
+        await loadReview(state.task,true);await reload();draw();
+        showDialog('分组已生成',`<p>已生成 ${result.groups} 个小组，登记 ${saved} 个文件，${failed.length} 个待核对。</p>${failed.length?btn('重新核对','work-match-groups'):''}${failed.map(f=>`<p class="subtle">${safe(f.path)}：${safe(f.error)}</p>`).join('')}<p class="subtle">缺少学号的成员可先评分，正式录入前请核对补齐身份。</p>`);
+      }finally{workSelectionBusy=false;}
       return;
     }
-    case 'group-image-review': {
-      const confirm=submitter?.name==='confirm';
-      const {task}=groupImageDraft;
-      if(confirm&&submitter.dataset.imageReady!=='true') throw new Error('请先重新核对名单。');
-      const answer=await api(confirm?'group-image-confirm':'group-image-preview',{task,rows:editedImageRows(values)});
-      if(!confirm){
-        if(dialog.open&&target.isConnected) viewGroupImageDraft(answer.rows);
-        return;
-      }
-      await loadReview();draw();
-      if(dialog.open&&target.isConnected) groupDialog();
-      return message(`已导入 ${answer.matched} 名组员${answer.skipped?'，已跳过 '+answer.skipped+' 条':''}`);
-    }
+    case 'work-paths': return workSelectionPreview(value('paths').split(/\r?\n/).map(path=>path.trim()).filter(Boolean),state.task,target,value('append')==='1');
+    case 'work-picker-confirm': return workSelectionPreview(values.getAll('paths'),state.task,target,value('append')==='1');
+    case 'work-selection-confirm': return saveWorkSelection();
     case 'export-appraisals': {
+      if(!await flushReviewScore()||!leaveDraft())return;
       const section=optionalId('section');
       if(!section) throw new Error('请选择要导出的教学班。');
       await exportAppraisals(section);
@@ -1670,6 +2209,29 @@ async function submitForm(target, submitter){
         target.inert=false;
       }
     }
+    case 'standard-document': {
+      const editor=standardEditor, file=values.get('file');
+      if(!file?.size||file.size>16*1024*1024)throw new Error('请选择不超过 16 MB 的 Word 文件。');
+      const document={name:file.name,content:await readUpload(file)};
+      const preview=await api('task-standard',{...editor.request,phase:'preview',document});
+      if(!target.isConnected||!dialog.open)return;
+      editor.config=preview.config;
+      editor.document={...document,fingerprint:preview.fingerprint};
+      return drawStandardEditor();
+    }
+    case 'standard-save': {
+      readStandardEditor();
+      const editor=standardEditor;
+      const saved=await api('task-standard',{...editor.request,phase:'save',revision:editor.revision,
+        config:editor.config,document:editor.document});
+      await reload();
+      if(editor.back&&target.isConnected&&dialog.open){
+        taskEditor.rubric[editor.scope]=saved.config;
+        drawTaskEditor();
+      }else if(target.isConnected&&dialog.open)dialog.close();
+      draw();
+      return message('评分标准已保存');
+    }
     case 'task-document': {
       const file=values.get('file');
       if([Boolean(file?.size),Boolean(value('source')),Boolean(value('text'))].filter(Boolean).length!==1) throw new Error('请选择一种来源。');
@@ -1692,10 +2254,11 @@ async function submitForm(target, submitter){
       result=await api(type,{...taskEditor,offering:offering().id,document:importDraft?.document});
       status=importDraft?'考核任务和评分标准已保存':'评分标准已保存';
       importDraft=null;
+      newTaskDraft=null;
       break;
     }
     case 'source': await api(type,{path:value('path'),kind:value('kind'),offering:optionalId('offering')});status='已登记本地资料';break;
-    case 'scan': result=await api(type,{task:state.task,paths:[value('path'),...value('multiple').split('\n').map(s=>s.trim())].filter(Boolean)});status=`已扫描 ${result.files||0} 个文件、${result.groups} 个小组`;await loadReview(state.task,!state.group&&!state.student);break;
+    case 'scan': return workSelectionPreview([value('path'),...value('multiple').split('\n').map(s=>s.trim())].filter(Boolean),state.task,target);
     case 'group': await api(type,{task:state.task,label:value('label')});await loadReview();status='小组已创建';break;
     case 'group-import': result=await api(type,{task:state.task,path:value('path'),text:value('text')});await loadReview();status=`已匹配 ${result.matched||0} 条，待确认 ${(result.unmatched||0)+(result.ambiguous||0)} 条`;break;
     case 'member': await api(type,{task:state.task,group:optionalId('group'),student:optionalId('student')});if(state.student===optionalId('student'))state.group=optionalId('group')||0;await loadReview();status='学生分组已保存';break;
@@ -1707,6 +2270,7 @@ async function submitForm(target, submitter){
       dialog.close();return;
     }
     case 'score': {
+      if(state.draft?.reportConfig)return flushReviewScore();
       const {student,group}=reviewContext();
       const appraisal=gradeOptions();
       if(!appraisal) throw new Error('请先完成评分。');
@@ -1732,17 +2296,15 @@ async function submitForm(target, submitter){
 }
 window.addEventListener('focus',refreshMaterialProject);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden) refreshMaterialProject();});
-dialog.addEventListener('cancel',event=>{if(materialBatchSaving||coverBusy) event.preventDefault();});
+dialog.addEventListener('cancel',event=>{if(materialBatchSaving||coverBusy||workSelectionBusy||backToNewTask()) event.preventDefault();});
 dialog.addEventListener('close',()=>{
   if(dialog.open) return;
-  imageRecognition?.abort();
-  groupImageDraft=null;
-  workSelection=null;
+  workSelection=null;folderGroupDraft=null;
 });
 document.addEventListener('click',async event=>{
   const button=event.target.closest('[data-action]');
   if(!button) return;
-  const busy=['material-batch','material-choose','material-open','material-edit','pick','pick-work-files','group-image-reparse','project-create','open-project','open-archive','restore','export-grades','export-appraisals','export-quality','raw-organize','raw-open'].includes(button.dataset.action);
+  const busy=['material-batch','material-choose','material-open','material-edit','pick','pick-work-files','pick-work-folders','work-select-recheck','group-image-reparse','project-create','open-project','open-archive','restore','export-grades','export-appraisals','export-quality','raw-organize','raw-open'].includes(button.dataset.action);
   if(busy) button.disabled=true;
   try{await handleButton(button);}catch(error){
     const area=dialog.open&&$('.form-error',dialog);
@@ -1758,21 +2320,48 @@ document.addEventListener('submit',async event=>{
   if(errorArea) errorArea.textContent='';
   submitters.forEach(button=>button.disabled=true);
   const label=event.submitter?.textContent;
-  if(event.submitter && target.dataset.form==='task-document') event.submitter.textContent='正在识别…';
+  if(event.submitter && ['task-document','standard-document'].includes(target.dataset.form)) event.submitter.textContent='正在识别…';
   if(event.submitter && target.dataset.form==='archive-location') event.submitter.textContent='正在更新…';
+  if(event.submitter && ['scan','work-paths'].includes(target.dataset.form))event.submitter.textContent='正在读取所有子文件夹…';
   try{await submitForm(target,event.submitter);}catch(error){if(errorArea) errorArea.textContent=error.message;else message(error.message,true);}
-  finally{submitters.forEach(button=>button.disabled=button.dataset.imageReady==='false');if(event.submitter && label!==undefined) event.submitter.textContent=label;}
+  finally{submitters.forEach(button=>button.disabled=button.dataset.imageReady==='false'||(target.dataset.form==='work-selection-confirm'&&!workSelection?.rows.some(r=>r.selected&&!r.saved)));if(event.submitter && label!==undefined) event.submitter.textContent=label;}
 });
 document.addEventListener('input',event=>{
   const target=event.target;
+  if(target.form?.dataset.form==='standard-save'){
+    if(/^(max$|grade-|limit-|dimension-|points-)/.test(target.name)){
+      readStandardEditor();
+      $('#standard-ranges').innerHTML=standardRanges(standardEditor.config);
+      if(target.name.startsWith('grade-')){
+        const i=Number(target.name.slice(6));
+        $$('[data-standard-grade="'+i+'"]').forEach(cell=>cell.textContent=target.value.trim()||'待命名');
+      }
+    }
+    return;
+  }
+  if(target.dataset.filmRange!==undefined){
+    const d=filmDraft,i=+target.dataset.filmRange,dim=d.config.dimensions[i];
+    d.scores[i]=+target.value;
+    $(`[data-film-number="${i}"]`).value=target.value;
+    $(`[data-film-grade="${i}"]`).textContent='/ '+dim.max+' · '+d.config.levels[filmLevel(d.scores[i],dim.max,d.config)].name;
+    if(d.scores.every(score=>score!==null)){
+      const total=d.scores.reduce((sum,v)=>sum+v,0);
+      $('#film-total').textContent='成片总分 '+total+'/'+d.config.max+' · '+d.config.levels[filmLevel(total,d.config.max,d.config)].name;
+    }
+    return filmChanged(false);
+  }
+  if(target.name==='film-note'||target.name==='film-final'){
+    if(target.name==='film-note'){
+      filmDraft.note=target.value;
+      if(filmDraft.manual===null){
+        const text=filmText(filmDraft);$('[name="film-final"]').value=(text?text+'。':'')+target.value;
+      }
+    }else filmDraft.manual=target.value;
+    $('#film-length').textContent=[...($('[name="film-final"]').value)].length;
+    return filmChanged(false);
+  }
   if(target.matches('[data-assignment-score]')) return editAssignmentScore(target);
   if(target.matches('[data-assignment-comment]')) return editAssignmentComment(target);
-  if(target.closest('[data-image-row]')){
-    const confirm=$('[name="confirm"]',target.form);
-    confirm.dataset.imageReady='false';
-    confirm.disabled=true;
-    $('#image-draft-hint').textContent='名单已修改，请重新核对。';
-  }
   if(target.matches('[data-grade-field]')) return editGrade(target);
   applyScoreChanges(target);
 });
@@ -1780,9 +2369,26 @@ document.addEventListener('change',async event=>{
   const target=event.target;
   const action=target.id, oldValue={term:state.term,'review-course':state.offering,'review-task':state.task,'review-section':state.section,
     'grade-course':state.offering,'grade-section':state.gradeSection}[action];
-  if(oldValue!==undefined && !leaveDraft()){target.value=oldValue;return;}
+  if(target.id==='film-speed'){const video=$('.film-video video');if(video)video.playbackRate=+target.value;return;}
+  if(target.id==='film-video'){filmDraft.video=+target.value;filmChanged(false);draw();return;}
+  if(target.dataset.filmRange!==undefined||target.dataset.filmNumber!==undefined){
+    const index=Number(target.dataset.filmRange??target.dataset.filmNumber);
+    if(!target.checkValidity()){target.reportValidity();return;}
+    filmDraft.scores[index]=target.value===''?null:Number(target.value);
+    filmChanged();return;
+  }
+
+  if(oldValue!==undefined&&$('#film-panel')&&!await saveFilm()){target.value=oldValue;return;}
+  if(oldValue!==undefined && !(await flushReviewScore()&&leaveDraft())){target.value=oldValue;return;}
   try{
-    if(target.name==='source_section'&&target.closest('[data-form="cover-copy-preview"]')){
+    if(target.dataset.workRow!==undefined){
+      if(workSelectionBusy)return;
+      const row=workSelection.rows[+target.dataset.workRow],field=target.dataset.workField;
+      row[field]=field==='selected'?target.checked:(Number(target.value)||null);
+      const status=$('[data-work-status]',target.closest('tr'));
+      if(!row.saved)status.textContent=row.group!==row.originalGroup||row.student!==row.originalStudent?'已手动调整':row.status;
+      return workSelectionCount();
+    }else if(target.name==='source_section'&&target.closest('[data-form="cover-copy-preview"]')){
       target.form.elements.source_text.value=sectionBy(+target.value).name;
     }else if(target.name==='source_mode'&&target.closest('[data-form="cover-copy-preview"]')){
       $('#cover-upload').hidden=target.value!=='upload';
@@ -1825,7 +2431,7 @@ document.addEventListener('change',async event=>{
       prepareDocuments(preview);
       const label=[file.kind,file.match,meta.duration?`${Math.floor(meta.duration/60)} 分 ${Math.floor(meta.duration%60)} 秒`:'',meta.width&&meta.height?`${meta.width} × ${meta.height}`:''].filter(Boolean).map(safe).join(' · ');
       $('.preview-info',panel).innerHTML=label+(flags.length?`<div class="section-gap">${flags.map(flag=>tag(flag,'warn')).join(' ')}</div>`:'');
-      $('a',target.parentNode).href=`/api/media/${file.id}?download=1`;
+      $('[data-action="work-open-location"]',target.parentNode).dataset.id=file.id;
     }else if(action==='file-filter') filesDialog(target.value);
   }catch(error){message(error.message,true);}
 });
@@ -1843,14 +2449,15 @@ document.addEventListener('error',event=>{
 window.addEventListener('hashchange',async()=>{
   const page=pageFromHash(location.hash.slice(1));
   if(!state.overview||page===state.page) return;
-  if(!leaveDraft()){
+  if(state.page==='review-final'&&$('#film-panel')&&!await saveFilm()){history.replaceState(null,'',`#${state.page}`);return;}
+  if(!(await flushReviewScore()&&leaveDraft())){
     history.replaceState(null,'',`#${state.page}`);
     return;
   }
   try{await navigate(page);}
   catch(error){message(error.message,true);}
 });
-window.addEventListener('beforeunload',event=>{if(coverBusy||materialBatchSaving||state.gradeSaving||(isReviewPage(state.page)&&state.draft?.dirty)||state.gradeEdits.size||assignmentChangeCount()){event.preventDefault();event.returnValue='';}});
+window.addEventListener('beforeunload',event=>{if(filmDraft?.dirty||filmRequest||reviewSaveRequest||workSelectionBusy||coverBusy||materialBatchSaving||state.gradeSaving||(isReviewPage(state.page)&&state.draft?.dirty)||state.gradeEdits.size||assignmentChangeCount()){event.preventDefault();event.returnValue='';}});
 try{
   await reload();
   if(Object.hasOwn(pageAliases,initialHash)) history.replaceState(null,'',`#${state.page}`);
@@ -1859,3 +2466,17 @@ try{
   else if(isGradePage(state.page)) await loadGrades();
   else draw();
 }catch(error){main.textContent=`无法连接本地工作台。${error.message}`;}
+
+automaticUpdateNotice();
+setInterval(automaticUpdateNotice,21600000);
+
+document.addEventListener('keydown',event=>{
+  if(state.page!=='review-final'||!$('#film-panel')||dialog.open)return;
+  if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='s'){event.preventDefault();saveFilm();return;}
+  if(event.target.closest('button,input,textarea,select,[contenteditable]'))return;
+  const video=$('.film-video video');if(!video)return;
+  if(event.code==='Space'){event.preventDefault();if(video.paused)video.play().catch(()=>{});else video.pause();}
+  if(event.target===video&&['ArrowLeft','ArrowRight'].includes(event.key)){
+    event.preventDefault();video.currentTime=Math.max(0,Math.min(video.duration||Infinity,video.currentTime+(event.key==='ArrowLeft'?-5:5)));
+  }
+});

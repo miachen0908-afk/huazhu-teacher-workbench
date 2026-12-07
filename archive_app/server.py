@@ -15,22 +15,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import cover_samples, assignment_import, assignment_summary, attendance_import, grade_exports, grades, imports, material_batch, material_documents, shared_materials, quality_reports, review_import, rubrics, task_documents, raw_materials
+from . import cover_samples, assignment_import, assignment_summary, attendance_import, film_reviews, grade_exports, grades, imports, material_batch, material_documents, shared_materials, quality_reports, review_import, rubrics, structured_rubrics, task_documents, raw_materials
 from .media import KINDS
 from .workspace import STATUSES, Workspace, decoded, packed, path_input
 from .automation.service import service as platform_service
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css'),
-          '/quality.css': ('quality.css', 'text/css'), '/group-image.js': ('group-image.js', 'text/javascript')}
-OCR_ASSET = re.compile(r'/ocr/(tesseract\.min\.js|worker\.min\.js|tesseract-core(?:-simd|-relaxedsimd)?-lstm\.wasm\.js|chi_sim\.traineddata\.gz)')
+          '/quality.css': ('quality.css', 'text/css')}
 ALLOWED_PREVIEW = {'.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi', '.pdf', '.doc', '.docx', '.png', '.jpeg', '.jpg', '.webp', '.txt'}
 
 
-def pick_work_files():
+def pick_work_files(folders=False):
     if sys.platform == 'darwin':
-        script = '''
-set itemsChosen to choose file with prompt "选择期末作品文件" with multiple selections allowed
+        script = ('''set itemsChosen to choose folder with prompt "选择作品文件夹（包含所有子文件夹）" with multiple selections allowed
+''' if folders else '''set itemsChosen to choose file with prompt "选择期末作品文件（可多选，⌘A 全选当前目录）" with multiple selections allowed
+''') + '''
 set pathsChosen to {}
 repeat with anItem in itemsChosen
     set end of pathsChosen to POSIX path of (contents of anItem)
@@ -57,6 +57,21 @@ try {{
 }} finally {{ $picker.Dispose() }}
 '''
         encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
+        if folders:
+            script = '''
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Windows.Forms
+$picker = New-Object System.Windows.Forms.FolderBrowserDialog
+$picker.Description = 'Select coursework folder (including subfolders)'
+$picker.ShowNewFolderButton = $false
+try {
+    if ($picker.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        ConvertTo-Json -InputObject @($picker.SelectedPath) -Compress
+    }
+} finally { $picker.Dispose() }
+'''
+            encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
         command = ['powershell.exe', '-NoProfile', '-STA', '-EncodedCommand', encoded]
     else:
         raise ValueError('系统选择器不可用，请粘贴作品文件路径。')
@@ -180,9 +195,64 @@ def save_import_upload(ws,data,kind,result):
     return result
 
 
+def task_standard_action(ws, data):
+    scope, phase = data.get('scope'), data.get('phase')
+    if scope not in structured_rubrics.SCOPES or phase not in ('load', 'preview', 'save'):
+        raise ValueError('请选择要设置的评分标准。')
+    with ws.connect() as db:
+        if phase == 'save':
+            db.execute('BEGIN IMMEDIATE')
+        task = ws.task(db, data['task'])
+        if task['kind'] != '期末作品' or task['offering_id'] != data['offering']:
+            raise ValueError('请选择当前课程的期末任务。')
+        previous = task['rubric'].get(scope, {})
+        revision = previous.get('revision', 0)
+        if phase == 'load':
+            course = db.execute('''SELECT c.name FROM courses c JOIN offerings o ON o.course_id=c.id
+                WHERE o.id=?''', (task['offering_id'],)).fetchone()
+            config = previous or (film_reviews.rubric() if scope == 'film' and '影视灯光设计' in course['name'] else None)
+            return {'config': config, 'revision': revision}
+        if phase == 'preview':
+            filename, payload = task_documents.input_document(ws, data['document'])
+            return {'config': structured_rubrics.read_document(filename, payload, scope),
+                    'name': filename, 'fingerprint': hashlib.sha256(payload).hexdigest()}
+        if data.get('revision') != revision:
+            raise ValueError('评分标准已在其他窗口更新，请重新打开后核对。')
+        config = structured_rubrics.validate(data['config'], scope)
+        config['revision'] = revision + 1
+        if document := data.get('document'):
+            filename, payload = task_documents.input_document(ws, document)
+            if hashlib.sha256(payload).hexdigest() != document.get('fingerprint'):
+                raise ValueError('源文档已变化，请重新识别后再保存。')
+            path = task_documents.archive_document(ws, filename, payload)
+            config['source_id'] = ws.source(db, structured_rubrics.SCOPES[scope] + '评分标准', path, task['offering_id'])
+            config['source_name'] = filename
+        elif 'source_id' in previous:
+            config.update(source_id=previous['source_id'], source_name=previous['source_name'])
+        task['rubric'][scope] = config
+        db.execute('UPDATE tasks SET rubric=? WHERE id=?', (packed(task['rubric']), task['id']))
+        return {'config': config, 'revision': config['revision']}
+
+
 def application_action(ws, action, data):
+    if action=='film-review-save':
+        return film_reviews.save(ws,data)
+    if action == 'report-review-save':
+        return ws.save_report(data)
+    if action == 'task-standard':
+        return task_standard_action(ws, data)
     if action=='raw-organize':
         return raw_materials.organize(ws,data.get('download'),data.get('kind'),data.get('section'),data.get('term',''))
+    if action=='work-open-location':
+        with ws.connect() as db:
+            row=db.execute('SELECT path FROM work_files WHERE id=? AND task_id=?',(int(data['file']),int(data['task']))).fetchone()
+        if not row or not Path(row['path']).is_file():
+            raise ValueError('找不到作品原件，请核对文件位置。')
+        path=Path(row['path']).resolve()
+        if sys.platform=='darwin':
+            subprocess.run(['open','-R',str(path)],capture_output=True,check=True,timeout=10)
+            return {'directory':str(path.parent)}
+        return open_local_folder(path.parent)
     if action=='raw-open':
         path,_=raw_materials.download_path(ws,int(data['download']))
         return open_local_folder(path.parent)
@@ -228,8 +298,42 @@ def application_action(ws, action, data):
             subprocess.run(command,
                            capture_output=True, check=True, timeout=10)
         return {'name': path.name}
-    if action == 'pick-work-files':
-        return pick_work_files()
+    if action.startswith('app-settings'):
+        from . import app_settings
+        if action=='app-settings':return app_settings.info(ws)
+        if action=='app-settings-save':return app_settings.save(ws,data)
+        if action=='app-settings-check':return app_settings.check(ws,data.get('force') is True)
+        if action=='app-settings-backup':return app_settings.backup(ws)
+        if action=='app-settings-install':
+            result=app_settings.check(ws,True)
+            if not result.get('release',{}):raise ValueError('请先检查正式发布版本。')
+            result=app_settings.backup(ws)
+            webbrowser.open(result['release']['url'])
+            return result
+    if action in ('group-members-save','group-names-preview','group-names-confirm'):
+        from . import folder_groups
+        if action=='group-members-save':return folder_groups.save_group(ws,data)
+        return folder_groups.pasted_groups(ws,data,commit=action.endswith('confirm'))
+    if action in ('work-group-preview','work-group-confirm'):
+        from . import folder_groups
+        return folder_groups.confirm(ws,data) if action.endswith('confirm') else folder_groups.preview(ws,data)
+    if action=='work-picker-list':
+        from .review_import import collect_work_paths
+        files,warnings=collect_work_paths(data['paths'])
+        items={}
+        for root in map(Path,data['paths']):
+            root=root.resolve()
+            if not root.is_dir():continue
+            items[str(root)]={'path':str(root),'name':root.name,'directory':True,'depth':0}
+            for path,_ in files:
+                if not path.is_relative_to(root):continue
+                parts=path.relative_to(root).parts
+                for depth in range(1,len(parts)+1):
+                    child=root.joinpath(*parts[:depth])
+                    items[str(child)]={'path':str(child),'name':child.name,'directory':depth<len(parts),'depth':depth}
+        return {'items':list(items.values()),'warnings':warnings}
+    if action in ('pick-work-files','pick-work-folders'):
+        return pick_work_files(folders=action=='pick-work-folders')
     if action in ('work-selection-preview', 'work-selection-confirm'):
         return review_import.work_selection(ws, data, commit=action.endswith('-confirm'))
     if action in ('group-image-preview', 'group-image-confirm'):
@@ -329,16 +433,23 @@ def application_action(ws, action, data):
             if data['kind'] not in ('期末作品', '平时作业') or data['mode'] not in ('综合评分', '分项评分'):
                 raise ValueError('无效的任务类别或评分方式。')
             rubric = rubrics.validate_rubric(data['rubric'], data['mode'])
-            values = (title, data['kind'], data['mode'], packed(rubric), data.get('requirements', ''))
             offering_id = data['offering']
             document = data.get('document')
             supplied = task_documents.input_document(ws, document) if document else None
             if supplied and hashlib.sha256(supplied[1]).hexdigest() != document.get('fingerprint'):
                 raise ValueError('文档已变化，请重新识别后再保存。')
+            db.execute('BEGIN IMMEDIATE')
+            task = None
             if data.get('id'):
                 task = ws.task(db, data['id'])
                 if task['offering_id'] != offering_id:
                     raise ValueError('只能更新当前课程的考核任务。')
+            for scope in structured_rubrics.SCOPES:
+                rubric.pop(scope, None)
+                if task and scope in task['rubric']:
+                    rubric[scope] = task['rubric'][scope]
+            values = (title, data['kind'], data['mode'], packed(rubric), data.get('requirements', ''))
+            if task:
                 db.execute('UPDATE tasks SET title=?,kind=?,mode=?,rubric=?,requirements=? WHERE id=?', (*values, task['id']))
                 task_id = task['id']
             else:
@@ -507,10 +618,6 @@ class Handler(BaseHTTPRequestHandler):
             if url.path in STATIC:
                 filename, mime = STATIC[url.path]
                 return self.send_file(ROOT / 'web' / filename, mime + '; charset=utf-8')
-            if asset := OCR_ASSET.fullmatch(url.path):
-                filename = asset[1]
-                mime = 'text/javascript' if filename.endswith('.js') else 'application/octet-stream'
-                return self.send_file(ROOT / 'web' / 'ocr' / filename, mime, wasm_worker=filename == 'worker.min.js')
             cover = re.fullmatch(r'/api/cover-previews/([a-f0-9]{32})/(source|\d+)(?:/(document|pages/\d+))?',url.path)
             if cover:
                 pdf,word=cover_samples.asset(ws,cover[1],cover[2])
@@ -648,7 +755,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             action = self.path.removeprefix('/api/actions/')
             size = int(self.headers.get('Content-Length', '0'))
-            limit = 24 * 1024 * 1024 if action in ('task', 'task-document', 'assignment-scores', 'attendance-import', 'material-upload', 'cover-copy-preview') else 2 * 1024 * 1024
+            limit = 24 * 1024 * 1024 if action in ('task', 'task-document', 'task-standard', 'assignment-scores', 'attendance-import', 'material-upload', 'cover-copy-preview') else 2 * 1024 * 1024
             if not 0 < size <= limit:
                 raise ValueError('提交内容为空或过大。')
             data = json.loads(self.rfile.read(size))
@@ -669,6 +776,9 @@ def main():
     with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
         server.workspace = Workspace(args.data)
         server.workspace.automation_port = args.port
+        from .app_settings import startup
+        import threading
+        threading.Thread(target=startup,args=(server.workspace,),daemon=True).start()
         address = f'http://127.0.0.1:{server.server_port}/'
         print(f'华珠教师归档工作台正在运行：{address}', flush=True)
         if args.open:

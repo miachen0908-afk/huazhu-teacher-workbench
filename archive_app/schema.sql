@@ -224,3 +224,19 @@ CREATE TABLE IF NOT EXISTS course_exam_samples (
  version TEXT NOT NULL, checksum TEXT NOT NULL, geometry_json TEXT NOT NULL,
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS group_film_reviews (
+ task_id INTEGER NOT NULL REFERENCES tasks(id), group_id INTEGER NOT NULL REFERENCES work_groups(id),
+ draft TEXT, official TEXT, revision INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(task_id,group_id)
+);
+CREATE TABLE IF NOT EXISTS group_film_history (
+ id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, group_id INTEGER NOT NULL, snapshot TEXT NOT NULL,
+ reviewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ FOREIGN KEY(task_id,group_id) REFERENCES group_film_reviews(task_id,group_id)
+);
+CREATE TABLE IF NOT EXISTS individual_report_reviews (
+ task_id INTEGER NOT NULL REFERENCES tasks(id), enrollment_id INTEGER NOT NULL REFERENCES enrollments(id),
+ snapshot TEXT NOT NULL, revision INTEGER NOT NULL, saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(task_id,enrollment_id)
+);
