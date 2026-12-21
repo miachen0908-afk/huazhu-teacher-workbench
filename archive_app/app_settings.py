@@ -3,15 +3,18 @@ import json
 import re
 import shutil
 import sqlite3
+import ssl
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request,urlopen
 
 REPOSITORY='miachen0908-afk/huazhu-teacher-workbench'
-VERSION='1.2.1'
+VERSION='1.2.2'
 LOCK=threading.RLock()
 
 
@@ -53,19 +56,41 @@ def version(value):
  return tuple(map(int,match.groups())) if match else None
 
 
+def fetch_release():
+ url=f'https://api.github.com/repos/{REPOSITORY}/releases/latest'
+ request=Request(url,headers={'Accept':'application/vnd.github+json','User-Agent':'HuazhuArchiveAssistant/'+VERSION})
+ try:
+  with urlopen(request,timeout=12) as response:return json.load(response)
+ except URLError as error:
+  if not isinstance(error.reason,ssl.SSLCertVerificationError):raise
+  # Python on macOS can lack trusted certificates even when the OS has them.
+  curl='/usr/bin/curl' if sys.platform=='darwin' else shutil.which('curl.exe' if sys.platform=='win32' else 'curl')
+  if not curl:raise
+  try:
+   result=subprocess.run([curl,'--fail','--silent','--show-error','--max-time','12',
+                          '--header','Accept: application/vnd.github+json',
+                          '--user-agent','HuazhuArchiveAssistant/'+VERSION,url],
+                         capture_output=True,check=True,timeout=15)
+   return json.loads(result.stdout)
+  except (OSError,subprocess.SubprocessError,ValueError):
+   raise error
+
+
 def check(ws,force=False):
  with LOCK:
   data=read(ws)
   if not force and (not data['auto_check'] or time.time()-data['last_check']<21600):return info(ws)
   try:
-   request=Request(f'https://api.github.com/repos/{REPOSITORY}/releases/latest',headers={'Accept':'application/vnd.github+json','User-Agent':'HuazhuArchiveAssistant/'+VERSION})
-   with urlopen(request,timeout=12) as response:release=json.load(response)
+   release=fetch_release()
    tag=release.get('tag_name','');url=release.get('html_url','')
    if not version(tag) or release.get('draft') or release.get('prerelease') or not url.startswith(f'https://github.com/{REPOSITORY}/releases/tag/'):
     raise ValueError('发布版本信息无效，请到 GitHub 核对。')
    data.update(release={'version':tag,'notes':str(release.get('body') or '')[:12000],'url':url,'newer':version(tag)>version(VERSION)},check_error='')
   except HTTPError as error:
    data['check_error']='尚未发布正式 Release。上传代码本身不会触发版本通知。' if error.code==404 else '暂时无法检查更新，请稍后重试。'
+  except URLError as error:
+   data['check_error']=('更新检查失败：HTTPS 证书验证失败。请通过发布页查看新版。'
+                        if isinstance(error.reason,ssl.SSLCertVerificationError) else '暂时无法检查更新，请确认能够连接 GitHub。')
   except (OSError,ValueError,TypeError):data['check_error']='暂时无法检查更新，请确认能够连接 GitHub。'
   data['last_check']=time.time();write(ws,data)
   return info(ws)

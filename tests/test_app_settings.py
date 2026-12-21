@@ -38,3 +38,16 @@ class SettingsTests(unittest.TestCase):
   with patch('archive_app.app_settings.urlopen',side_effect=OSError('offline')):
    self.assertTrue(settings.check(self.ws,True)['check_error'])
   self.assertIsNone(settings.version('v1.2.0-beta'))
+
+ def test_certificate_error_uses_system_curl(self):
+  from urllib.error import URLError
+  import ssl
+  from subprocess import CompletedProcess
+  payload={'tag_name':'v9.0.0','html_url':f'https://github.com/{settings.REPOSITORY}/releases/tag/v9.0.0'}
+  with patch('archive_app.app_settings.urlopen',side_effect=URLError(ssl.SSLCertVerificationError('certificate error'))), \
+       patch('archive_app.app_settings.shutil.which',return_value='curl'), \
+       patch('archive_app.app_settings.subprocess.run',return_value=CompletedProcess([],0,json.dumps(payload).encode())) as curl:
+   result=settings.check(self.ws,True)
+   self.assertTrue(result['release']['newer'])
+   self.assertFalse(result['check_error'])
+   self.assertNotIn('--insecure',curl.call_args.args[0])
