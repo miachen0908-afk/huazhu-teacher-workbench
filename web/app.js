@@ -1259,8 +1259,9 @@ function reviewSectionOptions(selected=state.section){
 }
 function showAssignmentUpload(){
   assignmentDraft=null;
-  let number=reviewTasks().length+1;
-  while(reviewTasks().some(task=>task.title===`第${number}次平时作业`)) number++;
+  const tasks=state.assignmentSummary?.section.id===state.section?state.assignmentSummary.tasks:[];
+  let number=tasks.length+1;
+  while(tasks.some(task=>task.title===`第${number}次平时作业`)) number++;
   const section=sectionBy(state.section);
   showDialog('导入学习通平时成绩',form('assignment-inspect',`
     <p class="subtle">${safe(offering().name)} · ${safe(section?.code||'')}</p>

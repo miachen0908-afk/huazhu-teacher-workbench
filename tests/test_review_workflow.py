@@ -183,6 +183,36 @@ class ReviewWorkflowTests(unittest.TestCase):
         assignment_action(self.workspace, {**second, 'phase': 'commit', 'signature': preview['signature']})
         self.assertEqual([r['average'] for r in read_summary(self.workspace, 1)['rows'][:2]], [85, 0])
 
+    def test_simple_import_names_and_averages_are_independent_by_section(self):
+        with self.workspace.connect() as db:
+            db.execute("DELETE FROM tasks WHERE kind='平时作业'")
+
+        def import_scores(section, title, number, name, score):
+            text = f'学号,姓名,总分\n{number},{name},{score}\n'
+            data = {'simple': True, 'title': title, 'section': section, 'name': '成绩.csv',
+                    'content': base64.b64encode(text.encode()).decode()}
+            preview = assignment_action(self.workspace, {**data, 'phase': 'preview'})
+            return assignment_action(self.workspace, {**data, 'phase': 'commit', 'signature': preview['signature']})
+
+        first = import_scores(1, '第一次作业', '0001', '样本一', 80)
+        self.assertEqual(read_summary(self.workspace, 2)['tasks'], [])
+        second = import_scores(2, '第一次作业', '0006', '样本六', 60)
+        self.assertNotEqual(first['task'], second['task'])
+        import_scores(1, '第二次作业', '0001', '样本一', 100)
+        self.assertEqual([t['title'] for t in read_summary(self.workspace, 1)['tasks']], ['第一次作业','第二次作业'])
+        self.assertEqual([t['title'] for t in read_summary(self.workspace, 2)['tasks']], ['第一次作业'])
+        self.assertEqual(gradebook(self.workspace, 1)[0]['rows'][0]['defaults']['assignments'], 90)
+        self.assertEqual(gradebook(self.workspace, 2)[0]['rows'][0]['defaults']['assignments'], 60)
+
+    def test_legacy_imports_recover_scope_from_provenance(self):
+        with self.workspace.connect() as db:
+            db.execute('DELETE FROM assignment_scope_migrated')
+            db.execute("INSERT INTO sources(id,kind,path,label,offering_id,section_id) VALUES(1,'学习通作业成绩','legacy','成绩表',1,1)")
+            db.execute('INSERT INTO imported_rows VALUES(?,?,?)', (1,1,packed({'scores':[{'task':1}]})))
+        migrated = Workspace(self.workspace.directory)
+        self.assertEqual([t['id'] for t in read_summary(migrated,1)['tasks']], [1,2])
+        self.assertEqual([t['id'] for t in read_summary(migrated,2)['tasks']], [2])
+
     def test_word_and_excel_import_feed_same_average_and_export(self):
         self.workspace.save_score(1, {'student': 2, 'score': 19})
         request = self.import_document('学习通.docx', word_grades([

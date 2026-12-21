@@ -144,7 +144,7 @@ def assignment_action(ws, data):
         if not section:
             raise ValueError('请选择教学班。')
         offering = section['offering_id']
-        mappings = validated_mappings(ws, db, data.get('mappings'), table, offering)
+        mappings = validated_mappings(ws, db, data.get('mappings'), table, offering, section_id)
         roster = {student['number']: student for student in ws.students(db, offering)
                   if student['section_id'] == section_id}
         existing = {(row['task_id'], row['enrollment_id']) for row in db.execute('''SELECT x.task_id,x.enrollment_id
@@ -173,7 +173,7 @@ def assignment_action(ws, data):
         return {'counts': counts}
 
 
-def validated_mappings(ws, db, raw, table, offering):
+def validated_mappings(ws, db, raw, table, offering, section_id):
     if not isinstance(raw, list) or not raw:
         raise ValueError('至少选择一列成绩及对应作业。')
     columns = {column['index'] for column in table['columns']}
@@ -186,6 +186,11 @@ def validated_mappings(ws, db, raw, table, offering):
             raise ValueError('每列成绩和每项作业只能对应一次。')
         if task['offering_id'] != offering or task['kind'] != '平时作业':
             raise ValueError('成绩只能导入当前课程的平时作业。')
+        scope=db.execute('SELECT title FROM assignment_task_sections WHERE task_id=? AND section_id=?',
+                         (task['id'],section_id)).fetchone()
+        if scope is None and db.execute('SELECT 1 FROM assignment_task_sections WHERE task_id=?',(task['id'],)).fetchone():
+            raise ValueError('该作业不属于当前教学班。')
+        if scope:task['title']=scope['title']
         maximum = rubrics.numeric(item['maximum'], 10000)
         if maximum <= 0:
             raise ValueError('学习通原满分须大于 0。')
@@ -273,7 +278,11 @@ def simple_assignment_action(ws, data):
         if section is None:
             raise ValueError('请选择教学班。')
         offering = section['offering_id']
-        if db.execute('SELECT 1 FROM tasks WHERE offering_id=? AND title=?', (offering, title)).fetchone():
+        if db.execute('''SELECT 1 FROM tasks t LEFT JOIN assignment_task_sections a
+            ON a.task_id=t.id AND a.section_id=?
+            WHERE t.offering_id=? AND COALESCE(a.title,t.title)=?
+            AND (a.task_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM assignment_task_sections b WHERE b.task_id=t.id))''',
+                      (section_id,offering,title)).fetchone():
             raise ValueError('该作业名称已存在，请填写本次新作业的名称。')
         roster = {student['number']: student for student in ws.students(db, offering) if student['section_id'] == section_id}
         results, counts, pending = evaluate(table, [(column['index'], task, maximum)], roster, set())
@@ -284,8 +293,18 @@ def simple_assignment_action(ws, data):
             raise ValueError('文件或班级名单已变化，请重新预览。')
         if not pending:
             raise ValueError('没有可导入的成绩，请核对表格中的学生信息。')
+        # The course-level task title stays unique, while each class keeps its own display name.
+        stored_title = title
+        if db.execute('SELECT 1 FROM tasks WHERE offering_id=? AND title=?',(offering,stored_title)).fetchone():
+            code = db.execute('SELECT code FROM sections WHERE id=?',(section_id,)).fetchone()[0]
+            stored_title = f'{title}（{code}）'
+            suffix = 2
+            while db.execute('SELECT 1 FROM tasks WHERE offering_id=? AND title=?',(offering,stored_title)).fetchone():
+                stored_title = f'{title}（{code}-{suffix}）'
+                suffix += 1
         task['id'] = db.execute('''INSERT INTO tasks(offering_id,title,kind,mode,rubric) VALUES(?,?,?,?,?) RETURNING id''',
-                               (offering, title, task['kind'], task['mode'], packed(rubric))).fetchone()[0]
+                               (offering, stored_title, task['kind'], task['mode'], packed(rubric))).fetchone()[0]
+        db.execute('INSERT INTO assignment_task_sections VALUES(?,?,?)',(task['id'],section_id,title))
         source = ws.source(db, '学习通作业成绩', f'upload:{fingerprint}/{name}', offering, section_id)
         for enrollment, entries in pending.items():
             _, score, raw, _ = entries[0]

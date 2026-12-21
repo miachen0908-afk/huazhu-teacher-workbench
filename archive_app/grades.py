@@ -155,9 +155,12 @@ def gradebook(ws, section_id):
             for field, value in imports.identity_values(columns):
                 student_fields[row['enrollment_id']][field].add(value)
         tasks = defaultdict(list)
-        for row in db.execute('''SELECT id,title,kind FROM tasks t WHERE offering_id=?
+        for row in db.execute('''SELECT t.id,COALESCE(a.title,t.title) title,t.kind FROM tasks t
+            LEFT JOIN assignment_task_sections a ON a.task_id=t.id AND a.section_id=?
+            WHERE t.offering_id=? AND (a.task_id IS NOT NULL OR NOT EXISTS
+                (SELECT 1 FROM assignment_task_sections b WHERE b.task_id=t.id))
             AND NOT EXISTS (SELECT 1 FROM assignment_removed_columns r WHERE r.task_id=t.id AND r.section_id=?)
-            ORDER BY id''', (section['offering_id'], section_id)):
+            ORDER BY id''', (section_id, section['offering_id'], section_id)):
             tasks[row['kind']].append({'id': row['id'], 'title': row['title']})
         selected = db.execute('SELECT task_id FROM grade_final_tasks WHERE offering_id=?', (section['offering_id'],)).fetchone()
         finals = tasks['期末作品']

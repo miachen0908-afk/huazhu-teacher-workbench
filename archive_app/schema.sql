@@ -100,6 +100,15 @@ CREATE TABLE IF NOT EXISTS assignment_summaries (
  enrollment_id INTEGER PRIMARY KEY REFERENCES enrollments ON DELETE CASCADE,
  comment TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS assignment_task_sections (
+ task_id INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE,
+ section_id INTEGER NOT NULL REFERENCES sections ON DELETE CASCADE,
+ title TEXT NOT NULL,
+ PRIMARY KEY(task_id,section_id)
+);
+CREATE TABLE IF NOT EXISTS assignment_scope_migrated (
+ id INTEGER PRIMARY KEY CHECK(id=1)
+);
 CREATE TABLE IF NOT EXISTS assignment_hidden_students (
  enrollment_id INTEGER PRIMARY KEY REFERENCES enrollments ON DELETE CASCADE
 );

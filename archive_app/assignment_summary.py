@@ -45,9 +45,12 @@ def read_summary(ws, section_id):
             (section_id,)).fetchone()
         if section is None:
             raise ValueError('找不到该教学班。')
-        tasks = [dict(row) for row in db.execute("""SELECT id,title,rubric FROM tasks t WHERE offering_id=? AND kind='平时作业'
+        tasks = [dict(row) for row in db.execute("""SELECT t.id,COALESCE(a.title,t.title) title,t.rubric FROM tasks t
+            LEFT JOIN assignment_task_sections a ON a.task_id=t.id AND a.section_id=?
+            WHERE t.offering_id=? AND t.kind='平时作业'
+            AND (a.task_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM assignment_task_sections b WHERE b.task_id=t.id))
             AND NOT EXISTS (SELECT 1 FROM assignment_removed_columns r WHERE r.task_id=t.id AND r.section_id=?) ORDER BY id""",
-                                                (section['offering_id'], section_id))]
+                                                (section_id, section['offering_id'], section_id))]
         for task in tasks:
             task['revision'] = column_revision(db, section_id, task)
             task['maximum'] = task_maximum(json.loads(task.pop('rubric')))
@@ -123,7 +126,11 @@ def change_column_in_db(ws, db, section_id, task_id, data):
     if db.execute('SELECT 1 FROM assignment_removed_columns WHERE section_id=? AND task_id=?',
                   (section_id, task_id)).fetchone():
         raise ValueError('该列已删除，请刷新页面。')
-    reference = {'id': task_id, 'title': task['title'], 'rubric': packed(task['rubric'])}
+    scope = db.execute('SELECT title FROM assignment_task_sections WHERE task_id=? AND section_id=?',
+                       (task_id,section_id)).fetchone()
+    if scope is None and db.execute('SELECT 1 FROM assignment_task_sections WHERE task_id=?', (task_id,)).fetchone():
+        raise ValueError('该作业不属于当前教学班。')
+    reference = {'id': task_id, 'title': scope['title'] if scope else task['title'], 'rubric': packed(task['rubric'])}
     # Read the stored JSON verbatim for the same revision used by the summary.
     reference['rubric'] = db.execute('SELECT rubric FROM tasks WHERE id=?', (task_id,)).fetchone()[0]
     if data.get('revision') != column_revision(db, section_id, reference):

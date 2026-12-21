@@ -72,6 +72,20 @@ class Workspace:
         with self.connect() as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript(Path(__file__).with_name('schema.sql').read_text())
+            if not db.execute('SELECT 1 FROM assignment_scope_migrated').fetchone():
+                # Recover the teaching classes of imported tasks from their saved provenance and scores.
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('''INSERT OR IGNORE INTO assignment_task_sections(task_id,section_id,title)
+                    SELECT DISTINCT t.id,e.section_id,t.title FROM imported_rows r
+                    JOIN sources s ON s.id=r.source_id JOIN enrollments e ON e.id=r.enrollment_id
+                    JOIN json_each(r.details,'$.scores') entry
+                    JOIN tasks t ON t.id=json_extract(entry.value,'$.task')
+                    WHERE s.kind='学习通作业成绩' AND t.kind='平时作业' ''')
+                db.execute('''INSERT OR IGNORE INTO assignment_task_sections(task_id,section_id,title)
+                    SELECT DISTINCT t.id,e.section_id,t.title FROM scores x
+                    JOIN enrollments e ON e.id=x.enrollment_id JOIN tasks t ON t.id=x.task_id
+                    WHERE EXISTS (SELECT 1 FROM assignment_task_sections a WHERE a.task_id=t.id)''')
+                db.execute('INSERT OR IGNORE INTO assignment_scope_migrated VALUES(1)')
         from .student_identity import migrate
         migrate(self.database)
 
