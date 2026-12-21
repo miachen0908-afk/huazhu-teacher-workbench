@@ -249,6 +249,24 @@ class GradebookTests(unittest.TestCase):
         self.addCleanup(workbook.close)
         self.assertEqual(workbook.active['E7'].value, '女')
 
+    def test_attendance_reimport_replaces_old_dates_and_statuses(self):
+        def commit(text):
+            data = {'section': 1, 'name': '签到.csv',
+                    'content': base64.b64encode(text.encode()).decode()}
+            preview = attendance_action(self.workspace, {**data, 'phase': 'preview'})
+            attendance_action(self.workspace, {**data, 'phase': 'commit', 'signature': preview['signature']})
+            return preview
+
+        commit('学号,姓名,位置签到(2026/10/26),普通签到(2026/10/27)\n0001,示例甲,未参与,已签')
+        view = gradebook(self.workspace, 1)[0]['rollCall']
+        save_attendance_status(self.workspace, {'section': 1, 'student': 1,
+            'event': view['columns'][0], 'original': view['rows'][0]['events'][0]['status'], 'status': '请假'})
+        preview = commit('学号,姓名,位置签到(2026/10/26)\n0001,示例甲,已签')
+        self.assertEqual(preview['counts']['pending'], 0)
+        view = gradebook(self.workspace, 1)[0]['rollCall']
+        self.assertEqual(len(view['columns']), 1)
+        self.assertEqual(view['rows'][0]['events'][0]['display'], '出勤')
+
     def test_roster_gender_matches_enrollment_and_keeps_conflicts_unresolved(self):
         with self.workspace.connect() as db:
             for source, student, gender in [(1, 1, '男'), (2, 2, '女')]:

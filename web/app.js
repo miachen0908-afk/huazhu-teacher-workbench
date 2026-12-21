@@ -502,7 +502,7 @@ function attendanceUpload(){
   attendanceDraft=null;
   showDialog('导入学习通考勤记录',form('attendance-preview',rawInput('attendance',state.gradeSection)+`<label class="label"><span>或上传其他位置的签到详情统计表</span>
     <input type="file" name="file" accept=".xls,.xlsx,.csv,.tsv"></label>
-    <p class="subtle">按学号匹配当前教学班。确认前可核对签到活动、匹配人数和待核对记录。</p>`,'预览签到'));
+    <p class="subtle">按学号匹配当前教学班。确认导入后，新表将覆盖本班原有签到记录及手动修正的签到状态。</p>`,'预览签到'));
 }
 async function attendancePreview(target, sheet){
   const result=await api('attendance-import',{...attendanceDraft,phase:'preview',sheet});
@@ -512,11 +512,11 @@ async function attendancePreview(target, sheet){
   const {events,counts,issues,issueCount}=result;
   const sheetPicker=result.sheets.length>1?select('attendance-sheet','工作表',result.sheets.map(s=>option(s,s,result.sheet)).join('')):'';
   const contents=`<p><strong>${safe(result.section)}</strong> · ${safe(attendanceDraft.name)}</p>${sheetPicker}
-    <div class="callout small">匹配 ${counts.matched} 人 · 未匹配 ${counts.unmatched} 条 · 新签到 ${counts.new} 条 · 重复签到 ${counts.duplicate} 条 · 待核对状态 ${counts.pending} 条</div>
+    <div class="callout small">匹配 ${counts.matched} 人 · 未匹配 ${counts.unmatched} 条 · 新增签到 ${counts.new} 条 · 覆盖原有签到 ${counts.duplicate} 条 · 待核对状态 ${counts.pending} 条</div>
     <details open><summary>已识别 ${events.length} 个签到列</summary><ol class="attendance-preview-events">${events.map(e=>`<li>${safe(e.date+' '+e.label)}${e.occurrence>1?`（同类第 ${e.occurrence} 条）`:''}</li>`).join('')}</ol></details>
     ${issues.length?`<div class="table-wrap"><table><thead><tr><th>原表行</th><th>学号</th><th>姓名</th><th>签到</th><th>待核对</th></tr></thead><tbody>${issues.map(i=>`<tr><td>${i.row}</td><td>${safe(i.number)}</td><td>${safe(i.name)}</td><td>${safe(i.event||'')}</td><td>${safe(i.reason)}${i.value?` · ${safe(i.value)}`:''}</td></tr>`).join('')}</tbody></table></div>${issueCount>issues.length?`<p class="subtle">展示 ${issues.length} / ${issueCount} 条待核对。</p>`:''}`:''}
-    ${result.canSave?'':'<p class="subtle">没有需要保存的新记录。</p>'}`;
-  showDialog('核对学习通签到',result.canSave?form('attendance-commit',contents,'确认导入'):
+    ${result.canSave?'':'<p class="subtle">没有需要覆盖的记录，或新表未匹配到本班学生。</p>'}`;
+  showDialog('核对学习通签到',result.canSave?form('attendance-commit',contents+'<p class="callout warn small">确认后将以本次文件为准，原表独有的签到记录及手动修正状态将清除。</p>','确认覆盖导入'):
     `<div class="field-stack">${contents}</div><div class="form-actions">${btn('关闭','close')}</div>`,true);
 }
 function attendanceRuleDialog(){
@@ -712,7 +712,7 @@ function assignmentsPage(){
     <div class="assignment-sheet-title"><h2>${safe(data?.title||'平时作业点评表')}</h2></div>
     <div class="assignment-sheet-toolbar">
       <p class="subtle">${tasks.length?'各次分数折为百分制，齐全后等权平均。':'点击「导入学习通平时成绩」新建首次作业。'}</p>
-      <div class="actions"><span class="subtle" id="assignment-status" role="status">${assignmentChangeCount()?`${assignmentChangeCount()} 项待保存`:''}</span>
+      <div class="actions">${btn('编辑学生名单','assignment-roster',{className:'small',data:data?'':'disabled'})}<span class="subtle" id="assignment-status" role="status">${assignmentChangeCount()?`${assignmentChangeCount()} 项待保存`:''}</span>
         <button class="button small" type="submit" ${assignmentChangeCount()?'':'disabled'}>保存修改</button></div>
     </div>
     <div class="form-error" role="alert"></div>
@@ -1704,6 +1704,18 @@ async function handleButton(button){
     case 'assignment-import':
       if(state.assignmentSaving||assignmentChangeCount()) throw new Error('请先保存修改，再导入成绩。');
       return showAssignmentUpload();
+    case 'assignment-roster': {
+      if(state.assignmentSaving||assignmentChangeCount()) throw new Error('请先保存成绩和点评修改。');
+      const summary=state.assignmentSummary;
+      return showDialog('编辑平时作业学生名单',form('assignment-roster',
+        `<p class="subtle">勾选本班需要显示的学生。取消勾选后，该行会从平时作业表及其导出表移除，可随时重新勾选恢复。</p>
+        <div class="table-wrap"><table><thead><tr><th>显示</th><th>学号</th><th>姓名</th></tr></thead><tbody>
+        ${summary.roster.map(student=>`<tr><td><input type="checkbox" name="selected" value="${student.id}" aria-label="${safe(student.name)}" ${student.included?'checked':''}></td><td>${safe(student.number)}</td><td>${safe(student.name)}</td></tr>`).join('')}
+        </tbody></table></div>
+        <h3>新增本班学生</h3>
+        <div class="form-grid">${field('number','学号')}${field('name','姓名')}</div>
+        <p class="subtle">如需补录名单中没有的学生，填写学号和姓名后会同时加入本班正式名单。</p>`,'保存名单'),true);
+    }
     case 'assignment-delete-column': {
       if(state.assignmentSaving||assignmentChangeCount()) throw new Error('请先保存修改，再删除成绩列。');
       const summary=state.assignmentSummary;
@@ -2100,6 +2112,19 @@ async function submitForm(target, submitter){
       dialog.close();
       await loadGrades();
       return message(`已导入 ${result.imported} 名学生的签到记录${result.archiveWarning?'；原始文件归档未完成：'+result.archiveWarning:''}`);
+    }
+    case 'assignment-roster': {
+      const summary=state.assignmentSummary;
+      state.assignmentSummary=await api('assignment-roster',{
+        section:summary.section.id,
+        original:summary.roster.map(student=>student.id),
+        selected:values.getAll('selected').map(Number),
+        number:value('number'),name:value('name')
+      });
+      dialog.close();
+      await reload();
+      draw();
+      return message('平时作业学生名单已保存');
     }
     case 'assignment-summary': {
       if(state.assignmentSaving||!assignmentChangeCount()) return;

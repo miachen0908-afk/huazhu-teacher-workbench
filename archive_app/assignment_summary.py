@@ -51,8 +51,9 @@ def read_summary(ws, section_id):
         for task in tasks:
             task['revision'] = column_revision(db, section_id, task)
             task['maximum'] = task_maximum(json.loads(task.pop('rubric')))
-        students = db.execute('''SELECT e.id,s.number,s.name,COALESCE(a.comment,'') comment FROM enrollments e
+        students = db.execute('''SELECT e.id,s.number,s.name,COALESCE(a.comment,'') comment, h.enrollment_id IS NULL AS included FROM enrollments e
             JOIN students s ON s.id=e.student_id LEFT JOIN assignment_summaries a ON a.enrollment_id=e.id
+            LEFT JOIN assignment_hidden_students h ON h.enrollment_id=e.id
             WHERE e.section_id=? ORDER BY s.number''', (section_id,)).fetchall()
         scores = defaultdict(dict)
         for row in db.execute('''SELECT x.enrollment_id,x.task_id,x.score,x.rubric,x.appraisal,x.teacher_note
@@ -64,11 +65,47 @@ def read_summary(ws, section_id):
             }
     rows = []
     for student in students:
+        if not student['included']:
+            continue
         details = [scores[student['id']].get(task['id']) for task in tasks]
         average = assignment_average([percent_score(score['score'], score['maximum']) if score is not None else None
                                       for score in details])
         rows.append({**dict(student), 'scores': details, 'average': average})
-    return {'title': appraisal_title(section), 'section': dict(section), 'tasks': tasks, 'rows': rows}
+    return {'title': appraisal_title(section), 'section': dict(section), 'tasks': tasks, 'rows': rows, 'roster': [dict(student) for student in students]}
+
+
+def edit_roster(ws, section_id, data):
+    selected = data.get('selected')
+    if not isinstance(selected, list) or any(type(value) is not int for value in selected):
+        raise ValueError('请选择本班学生。')
+    with ws.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if not db.execute('SELECT 1 FROM sections WHERE id=?', (section_id,)).fetchone():
+            raise ValueError('找不到该教学班。')
+        students = {row[0] for row in db.execute('SELECT id FROM enrollments WHERE section_id=?', (section_id,))}
+        if set(data.get('original', [])) != students or not set(selected) <= students:
+            raise ValueError('本班名单已变化，请重新打开编辑。')
+        number = str(data.get('number', '')).strip()
+        name = str(data.get('name', '')).strip()
+        if number or name:
+            if not number or not name:
+                raise ValueError('新增学生须填写学号和姓名。')
+            existing = db.execute('SELECT id,name FROM students WHERE number=?', (number,)).fetchone()
+            if existing and existing['name'] != name:
+                raise ValueError('该学号已有其他姓名，请核对。')
+            student = existing['id'] if existing else db.execute(
+                'INSERT INTO students(number,name) VALUES(?,?) RETURNING id', (number,name)).fetchone()[0]
+            enrollment = db.execute(
+                """INSERT INTO enrollments(section_id,student_id) VALUES(?,?)
+                   ON CONFLICT(section_id,student_id) DO UPDATE SET student_id=excluded.student_id RETURNING id""",
+                (section_id,student)).fetchone()[0]
+            students.add(enrollment)
+            selected.append(enrollment)
+        db.execute('DELETE FROM assignment_hidden_students WHERE enrollment_id IN (SELECT id FROM enrollments WHERE section_id=?)',
+                   (section_id,))
+        db.executemany('INSERT INTO assignment_hidden_students VALUES(?)',
+                       ((student,) for student in students - set(selected)))
+    return read_summary(ws, section_id)
 
 
 def change_column(ws, section_id, task_id, data):

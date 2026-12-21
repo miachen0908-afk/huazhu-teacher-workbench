@@ -100,6 +100,9 @@ CREATE TABLE IF NOT EXISTS assignment_summaries (
  enrollment_id INTEGER PRIMARY KEY REFERENCES enrollments ON DELETE CASCADE,
  comment TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS assignment_hidden_students (
+ enrollment_id INTEGER PRIMARY KEY REFERENCES enrollments ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS assignment_removed_columns (
  section_id INTEGER NOT NULL REFERENCES sections ON DELETE CASCADE,
  task_id INTEGER NOT NULL REFERENCES tasks ON DELETE CASCADE,

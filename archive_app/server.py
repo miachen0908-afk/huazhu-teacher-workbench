@@ -350,6 +350,8 @@ def application_action(ws, action, data):
         return save_import_upload(ws,data,'assignments',assignment_import.assignment_action(ws, data))
     if action == 'assignment-summary':
         return assignment_summary.save_comments(ws, data['section'], data['updates'])
+    if action == 'assignment-roster':
+        return assignment_summary.edit_roster(ws, data['section'], data)
     if action == 'assignment-column':
         return assignment_summary.change_column(ws, data['section'], data['task'], data)
     if action == 'assignment-sheet':
