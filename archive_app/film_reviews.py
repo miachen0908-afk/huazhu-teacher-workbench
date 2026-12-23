@@ -13,9 +13,22 @@ def level(score, maximum, levels):
     return next(i for i, item in enumerate(levels) if score * 100 >= item['min'] * maximum)
 
 
+def effective_film(official, draft):
+    """Use complete saved revisions of an already confirmed group."""
+    if not official:
+        return None
+    confirmed = json.loads(official) if isinstance(official, str) else official
+    pending = json.loads(draft) if isinstance(draft, str) else draft
+    return pending if pending and pending.get('total') is not None else confirmed
+
+
+def member_total(film, points):
+    base = float(film['total']) * 100 / film['rubric']['max']
+    return base, max(0, min(100, round(base + points, 2)))
+
+
 def sync_member_scores(ws, db, task_id, group_id, official, revision):
     """Recalculate previously confirmed personal adjustments from the confirmed group score."""
-    base = float(official['total']) * 100 / official['rubric']['max']
     updated = []
     rows = db.execute("""SELECT s.* FROM scores s JOIN group_members m
         ON m.enrollment_id=s.enrollment_id
@@ -25,7 +38,7 @@ def sync_member_scores(ws, db, task_id, group_id, official, revision):
         adjustment = snapshot.get('film_adjustment')
         if not adjustment or adjustment.get('group') != group_id:
             continue
-        total = max(0, min(100, round(base + adjustment['points'], 2)))
+        base, total = member_total(official, adjustment['points'])
         if row['score'] == total and adjustment.get('base') == base:
             continue
         snapshot['film_adjustment'] = {**adjustment, 'base': base, 'revision': revision}
@@ -36,11 +49,11 @@ def sync_member_scores(ws, db, task_id, group_id, official, revision):
 
 
 def sync_existing_member_scores(ws, db):
-    films = db.execute("""SELECT task_id,group_id,official,revision FROM group_film_reviews
+    films = db.execute("""SELECT task_id,group_id,official,draft,revision FROM group_film_reviews
         WHERE official IS NOT NULL""").fetchall()
     for film in films:
         sync_member_scores(ws, db, film['task_id'], film['group_id'],
-                           json.loads(film['official']), film['revision'])
+                           effective_film(film['official'], film['draft']), film['revision'])
 
 
 def save(ws, data):
@@ -104,11 +117,32 @@ def save(ws, data):
         updated_scores = []
         if confirmed:
             db.execute('INSERT INTO group_film_history(task_id,group_id,snapshot) VALUES(?,?,?)',(task_id,group_id,content))
-            updated_scores = sync_member_scores(ws, db, task_id, group_id, snapshot, revision)
-        return {'updated_scores': updated_scores, 'group_id':group_id,'draft':None if confirmed else snapshot,'official':json.loads(official) if official else None,'revision':revision}
+        effective = effective_film(official, None if confirmed else snapshot)
+        if effective:
+            updated_scores = sync_member_scores(ws, db, task_id, group_id, effective, revision)
+        return {'updated_scores': updated_scores, 'effective':effective, 'group_id':group_id,'draft':None if confirmed else snapshot,'official':json.loads(official) if official else None,'revision':revision}
 
 
 def records(db,task):
     return [{**dict(row),'draft':json.loads(row['draft']) if row['draft'] else None,
-             'official':json.loads(row['official']) if row['official'] else None}
+             'official':json.loads(row['official']) if row['official'] else None,
+             'effective':effective_film(row['official'], row['draft'])}
             for row in db.execute('SELECT * FROM group_film_reviews WHERE task_id=?',(task,))]
+
+
+def linked_member_totals(db, task_id=None, section_id=None):
+    query = """SELECT s.id,s.task_id,s.enrollment_id,s.rubric,f.official,f.draft
+        FROM scores s JOIN group_members m ON m.enrollment_id=s.enrollment_id
+        JOIN group_film_reviews f ON f.group_id=m.group_id AND f.task_id=s.task_id
+        JOIN enrollments e ON e.id=s.enrollment_id
+        WHERE f.official IS NOT NULL AND json_extract(s.rubric,'$.film_adjustment.group')=f.group_id"""
+    arguments = []
+    if task_id is not None:
+        query += ' AND s.task_id=?'
+        arguments.append(task_id)
+    if section_id is not None:
+        query += ' AND e.section_id=?'
+        arguments.append(section_id)
+    return {row['id']: member_total(effective_film(row['official'],row['draft']),
+                                    json.loads(row['rubric'])['film_adjustment']['points'])[1]
+            for row in db.execute(query, arguments)}

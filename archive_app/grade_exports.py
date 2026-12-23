@@ -294,13 +294,15 @@ def export_appraisals(ws, task_id, section_id):
             (section_id, task['offering_id'])).fetchone()
         if not section:
             raise ValueError('请选择当前课程的教学班。')
-        rows = db.execute('''SELECT s.number,s.name,x.score,x.appraisal,x.teacher_note FROM enrollments e
+        rows = db.execute('''SELECT s.number,s.name,x.id score_id,x.score,x.appraisal,x.teacher_note FROM enrollments e
             JOIN students s ON s.id=e.student_id LEFT JOIN scores x ON x.enrollment_id=e.id AND x.task_id=?
             WHERE e.section_id=? ORDER BY s.number''', (task_id, section_id)).fetchall()
+        from .film_reviews import linked_member_totals
+        linked = linked_member_totals(db, task_id=task_id, section_id=section_id)
     is_final = task['kind'] == '期末作品'
     title = '期末作品点评表' if is_final else '平时作业点评表'
     score_label = '期末成绩' if is_final else '平时作业成绩'
-    data = [(row['number'], row['name'], row['score'],
+    data = [(row['number'], row['name'], linked.get(row['score_id'],row['score']),
              '\n'.join(text for text in (row['appraisal'], row['teacher_note']) if text) or None) for row in rows]
     if not is_final:
         heading = appraisal_title(section)

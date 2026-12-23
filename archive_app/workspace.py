@@ -362,7 +362,10 @@ class Workspace:
             for file in files:
                 file['available'] = bool(file['available'] and Path(file['path']).is_file())
             scores = [decoded(row, 'parts', 'rubric') for row in db.execute('SELECT scores.*,(SELECT max(id) FROM score_history WHERE score_id=scores.id) revision FROM scores WHERE task_id=?', (task_id,))]
-            from .film_reviews import records,rubric
+            from .film_reviews import records,rubric,linked_member_totals
+            linked = linked_member_totals(db, task_id=task_id)
+            for score in scores:
+                if score['id'] in linked:score['score'] = linked[score['id']]
             films=records(db,task_id)
             film_rubric=task['rubric'].get('film') or rubric()
             reports = [self.report_record(row) for row in db.execute(
@@ -527,15 +530,14 @@ class Workspace:
                 adjustment = data['film_adjustment']
                 if task['kind'] != '期末作品' or enrollment is None or type(adjustment) is not int or not -10 <= adjustment <= 10:
                     raise ValueError('个人报告调节分须为 −10 到 +10 的整数。')
-                film = db.execute("""SELECT f.group_id,f.official,f.revision
+                film = db.execute("""SELECT f.group_id,f.official,f.draft,f.revision
                     FROM group_film_reviews f JOIN group_members m ON m.group_id=f.group_id
                     WHERE f.task_id=? AND m.enrollment_id=? AND f.official IS NOT NULL""",
                     (task_id,enrollment)).fetchone()
                 if not film or film['group_id'] != data.get('film_group') or film['revision'] != data.get('film_revision'):
                     raise ValueError('小组成片成绩已变化，请刷新后核对。')
-                official = json.loads(film['official'])
-                base = float(official['total']) * 100 / official['rubric']['max']
-                total = max(0,min(100,round(base+adjustment,2)))
+                from .film_reviews import effective_film,member_total
+                base,total = member_total(effective_film(film['official'],film['draft']),adjustment)
                 snapshot_task = {**task, 'rubric':{**task['rubric'], 'max':100, 'film_adjustment':{
                     'points':adjustment,'base':base,'group':film['group_id'],'revision':film['revision']}}}
                 return self.record_score(db,snapshot_task,enrollment,None,total,[],

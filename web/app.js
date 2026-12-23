@@ -843,7 +843,7 @@ async function saveFilm(confirmed=false){
   filmRequest=(async()=>{
     try{
       const result=await api('film-review-save',payload);
-      d.revision=result.revision;d.status=confirmed?'已完成':'草稿已保存';
+      d.revision=result.revision;d.status=confirmed?'已完成':result.updated_scores?.length?'已保存，成员期末分已同步':'草稿已保存';
       if(state.review?.task.id===d.task){
         const {updated_scores=[],...record}=result;
         state.review.films=state.review.films.filter(r=>r.group_id!==d.group).concat(record);
@@ -874,7 +874,8 @@ function reviewPage(){
   const files=student?ctx.files.filter(file=>file.enrollment_id===student.id):ctx.files;
   const usesFilm=data.task.rubric.film||course.name.includes('影视灯光设计');
   const groupFilm=group&&!student&&usesFilm;
-  const filmResult=data.films?.find(record=>record.group_id===group?.id)?.official;
+  const filmRecord=data.films?.find(record=>record.group_id===group?.id);
+  const filmResult=filmRecord?.effective||filmRecord?.official;
   const report=student?reportScoringContext(ctx):null;
   const separateReport=Boolean(report?.reportConfig);
   const adjustFinal=student&&usesFilm&&(!separateReport||finalAdjustmentKey===adjustmentKey(ctx));
@@ -909,7 +910,7 @@ function reviewPage(){
     return `<button class="list-button ${selected&&!student?'active':''}" data-action="select-group" data-id="${g.id}"><span><strong>${safe(g.label)}</strong></span>${icon('chevron')}</button>${selected?members.map(s=>studentRow(s,g.id)).join(''):''}`;
   }).join('')}${independent.length?`<details ${group?'':'open'}><summary class="queue-label">${groups.length?'未分组学生':'学生名单'} · ${independent.length} 人</summary>${independent.map(s=>studentRow(s)).join('')}</details>`:''}${!groups.length&&!independent.length?empty('请先导入学生名单或扫描作品。'):''}</div></section>`+
     (groupFilm?groupFilmView(group):`<section class="panel">${header('作品预览',contextLabel||'从左侧选择小组或学生')}${reviewFile?`<div class="preview-toolbar"><select id="preview-file" aria-label="选择预览文件">${files.map(f=>option(f.id,`${f.enrollment_id?'个人':f.group_id?'小组':'作品'} · ${f.name}`,reviewFile.id)).join('')}</select>${btn('打开原件位置','work-open-location',{className:'small',data:`data-id="${reviewFile.id}"`})}</div><div class="preview">${mediaView(reviewFile)}</div><div class="preview-info">${[reviewFile.kind,reviewFile.match,previewDetail].filter(Boolean).map(safe).join(' · ')}${mediaFlags.length?`<div class="section-gap">${mediaFlags.map(flag=>tag(flag,'warn')).join(' ')}</div>`:''}</div>`:`<div class="preview"><div class="big-empty">${icon('file')}<p>${student?'暂无关联作品，请检查文件匹配。':group?'此组暂无可预览文件。':'选择小组或学生后查看作品。'}</p></div></div>`}</section>`+
-    `<section class="panel score-panel">${header(scoreTitle,group?`${selectedCount} / ${group.members.length} 人已评分`:'',reportButtons)}<div class="panel-body">${filmResult?`<div class="callout small">已确认小组成片 ${filmResult.total} / ${filmResult.rubric.max}${filmResult.final?`<p>${safe(filmResult.final)}</p>`:''}</div>`:''}${scoreBody}</div></section>`)+`</div><div class="form-actions">${btn('导出期末作品点评表','export-appraisals',{className:'primary'})}</div>`;
+    `<section class="panel score-panel">${header(scoreTitle,group?`${selectedCount} / ${group.members.length} 人已评分`:'',reportButtons)}<div class="panel-body">${filmResult?`<div class="callout small">小组成片计分 ${filmResult.total} / ${filmResult.rubric.max}${filmResult.final?`<p>${safe(filmResult.final)}</p>`:''}</div>`:''}${scoreBody}</div></section>`)+`</div><div class="form-actions">${btn('导出期末作品点评表','export-appraisals',{className:'primary'})}</div>`;
 }
 function reportScoringContext(ctx){
   const {data,student}=ctx;
@@ -956,7 +957,8 @@ function reportAdjustmentForm(ctx){
   if(!film?.official)return empty('请先确认所属小组成片评分，再评个人报告。');
   const key=`report:${data.task.id}:${student.id}:${group.id}`;
   const previous=score?.rubric?.film_adjustment;
-  const base=film.official.total*100/film.official.rubric.max;
+  const effective=film.effective||film.official;
+  const base=effective.total*100/effective.rubric.max;
   if(state.draft?.key!==key){
     state.draft={key,report:true,adjustment:previous?.points??null,note:score?.teacher_note||'',dirty:false};
   }
@@ -967,7 +969,7 @@ function reportAdjustmentForm(ctx){
     <p id="report-result">${reportResult(base,d.adjustment)}</p>
     ${textArea('report-note','教师补充评语',d.note,2)}
     <output id="review-save-status" aria-live="polite">${previous?'已保存':'待评阅'}</output>
-    ${previous&&previous.base!==base?'<p class="subtle">成片分已更新，请复核并重新选择调节分。</p>':''}
+    ${previous&&previous.base!==base?'<p class="subtle">成片分已更新，个人期末分已按原调节分重新计算。</p>':''}
     ${score?btn('评分历史','history',{className:'small',data:`data-id="${score.id}"`}):''}
     ${btn('重试保存','review-retry',{data:'hidden'})}${btn('评阅下一位','review-next')}</div>`;
 }
@@ -1493,7 +1495,8 @@ function applyScoreChanges(target){
       if(!target.checkValidity()||target.value==='')return;
       state.draft.adjustment=Number(target.value);
       for(const input of $$('[data-report-adjustment]'))if(input!==target)input.value=target.value;
-      const film=state.review.films.find(row=>row.group_id===state.group).official;
+      const record=state.review.films.find(row=>row.group_id===state.group);
+      const film=record.effective||record.official;
       $('#report-result').textContent=reportResult(film.total*100/film.rubric.max,state.draft.adjustment);
     }else if(target.name==='report-note')state.draft.note=target.value;
     else return;

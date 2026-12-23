@@ -1,4 +1,5 @@
 import argparse
+import errno
 import base64
 import hashlib
 import json
@@ -14,6 +15,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
+from urllib.request import urlopen
 
 from . import cover_samples, assignment_import, assignment_summary, attendance_import, film_reviews, grade_exports, grades, imports, material_batch, material_documents, shared_materials, quality_reports, review_import, rubrics, structured_rubrics, task_documents, raw_materials
 from .media import KINDS
@@ -617,6 +619,9 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         ws = self.server.workspace
         try:
+            if url.path == '/api/instance':
+                from .app_settings import VERSION
+                return self.respond({'version': VERSION, 'program': str(ROOT), 'data': str(ws.directory)})
             if url.path in STATIC:
                 filename, mime = STATIC[url.path]
                 return self.send_file(ROOT / 'web' / filename, mime + '; charset=utf-8')
@@ -771,15 +776,40 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({'error': str(error)}, 400)
 
 
+def open_server(port, data, open_browser):
+    from .app_settings import VERSION
+    identity = {'version': VERSION, 'program': str(ROOT), 'data': str(data.resolve())}
+    for candidate in range(port, port + 32 if open_browser and port else port + 1):
+        try:
+            return ThreadingHTTPServer(('127.0.0.1', candidate), Handler)
+        except OSError as error:
+            if not open_browser or error.errno != errno.EADDRINUSE:
+                raise
+        # An occupied port may belong to an older installation or a different data directory.
+        address = f'http://127.0.0.1:{candidate}/'
+        try:
+            with urlopen(address + 'api/instance', timeout=1) as response:
+                current = json.load(response)
+        except (OSError, ValueError):
+            continue
+        if current == identity:
+            webbrowser.open(address)
+            return None
+    raise OSError('未找到可用的本机端口，请关闭不再使用的工作台窗口后重试。')
+
+
 def main():
     parser = argparse.ArgumentParser(description='华珠教师归档工作台 V1.0')
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--data', type=Path, default=ROOT / '运行数据')
     parser.add_argument('--open', action='store_true', help='启动后打开工作台')
     args = parser.parse_args()
-    with ThreadingHTTPServer(('127.0.0.1', args.port), Handler) as server:
+    server = open_server(args.port, args.data, args.open)
+    if server is None:
+        return
+    with server:
         server.workspace = Workspace(args.data)
-        server.workspace.automation_port = args.port
+        server.workspace.automation_port = server.server_port
         from .app_settings import startup
         import threading
         threading.Thread(target=startup,args=(server.workspace,),daemon=True).start()

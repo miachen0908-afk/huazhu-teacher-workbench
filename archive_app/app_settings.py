@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request,urlopen
 
 REPOSITORY='miachen0908-afk/huazhu-teacher-workbench'
-VERSION='1.2.5'
+VERSION='1.2.6'
 LOCK=threading.RLock()
 
 

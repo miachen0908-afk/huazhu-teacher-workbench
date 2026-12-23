@@ -165,12 +165,14 @@ def gradebook(ws, section_id):
         selected = db.execute('SELECT task_id FROM grade_final_tasks WHERE offering_id=?', (section['offering_id'],)).fetchone()
         finals = tasks['期末作品']
         final_task = finals[0] if len(finals) == 1 else next((task for task in finals if selected and task['id'] == selected[0]), None)
+        from .film_reviews import linked_member_totals
+        linked = linked_member_totals(db, section_id=section_id)
         scores = {}
-        for row in db.execute('''SELECT x.enrollment_id,x.task_id,x.score,x.rubric FROM scores x
+        for row in db.execute('''SELECT x.id,x.enrollment_id,x.task_id,x.score,x.rubric FROM scores x
             JOIN enrollments e ON e.id=x.enrollment_id JOIN tasks t ON t.id=x.task_id
             WHERE e.section_id=? AND t.offering_id=?''', (section_id, section['offering_id'])):
             maximum = rubrics.task_maximum(json.loads(row['rubric']))
-            scores[row['enrollment_id'], row['task_id']] = percent_score(row['score'], maximum)
+            scores[row['enrollment_id'], row['task_id']] = Decimal(str(linked[row['id']])) if row['id'] in linked else percent_score(row['score'], maximum)
         templates = [row['path'] for row in db.execute('''SELECT path FROM sources WHERE kind='归档模板'
             AND (offering_id IS NULL OR offering_id=?) AND (section_id IS NULL OR section_id=?)
             AND label LIKE '%过程性考核成绩登记表%.xlsx' ORDER BY section_id DESC,offering_id DESC,id DESC''',
