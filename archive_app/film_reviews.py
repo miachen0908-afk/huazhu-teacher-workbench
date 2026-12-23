@@ -36,12 +36,12 @@ def sync_member_scores(ws, db, task_id, group_id, official, revision):
     for row in rows:
         snapshot = json.loads(row['rubric'])
         adjustment = snapshot.get('film_adjustment')
-        if not adjustment or adjustment.get('group') != group_id:
+        if not adjustment:
             continue
         base, total = member_total(official, adjustment['points'])
-        if row['score'] == total and adjustment.get('base') == base:
+        if row['score'] == total and adjustment.get('base') == base and adjustment.get('group') == group_id:
             continue
-        snapshot['film_adjustment'] = {**adjustment, 'base': base, 'revision': revision}
+        snapshot['film_adjustment'] = {**adjustment, 'base': base, 'group': group_id, 'revision': revision}
         score_task = {'id': task_id, 'mode': snapshot['mode'], 'rubric': snapshot}
         updated.append(ws.record_score(db, score_task, row['enrollment_id'], None,
                                        total, json.loads(row['parts']), row['appraisal'], row['teacher_note']))
@@ -131,11 +131,12 @@ def records(db,task):
 
 
 def linked_member_totals(db, task_id=None, section_id=None):
-    query = """SELECT s.id,s.task_id,s.enrollment_id,s.rubric,f.official,f.draft
-        FROM scores s JOIN group_members m ON m.enrollment_id=s.enrollment_id
-        JOIN group_film_reviews f ON f.group_id=m.group_id AND f.task_id=s.task_id
-        JOIN enrollments e ON e.id=s.enrollment_id
-        WHERE f.official IS NOT NULL AND json_extract(s.rubric,'$.film_adjustment.group')=f.group_id"""
+    query = """SELECT s.id,s.rubric,f.official,f.draft
+        FROM scores s JOIN enrollments e ON e.id=s.enrollment_id
+        LEFT JOIN group_members m ON m.enrollment_id=s.enrollment_id
+            AND m.group_id IN (SELECT id FROM work_groups WHERE task_id=s.task_id)
+        LEFT JOIN group_film_reviews f ON f.group_id=m.group_id AND f.task_id=s.task_id
+        WHERE json_type(s.rubric,'$.film_adjustment')='object'"""
     arguments = []
     if task_id is not None:
         query += ' AND s.task_id=?'
@@ -143,6 +144,9 @@ def linked_member_totals(db, task_id=None, section_id=None):
     if section_id is not None:
         query += ' AND e.section_id=?'
         arguments.append(section_id)
-    return {row['id']: member_total(effective_film(row['official'],row['draft']),
-                                    json.loads(row['rubric'])['film_adjustment']['points'])[1]
-            for row in db.execute(query, arguments)}
+    results = {}
+    for row in db.execute(query, arguments):
+        film = effective_film(row['official'], row['draft'])
+        points = json.loads(row['rubric'])['film_adjustment']['points']
+        results[row['id']] = member_total(film, points)[1] if film else None
+    return results

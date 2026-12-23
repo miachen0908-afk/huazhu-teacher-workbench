@@ -889,7 +889,7 @@ function reviewPage(){
   const byId=new Map(data.students.map(s=>[s.id,s]));
   const memberIds=new Set(data.groups.flatMap(g=>g.members.map(m=>m.enrollment_id)));
   const graded=new Set(data.task.rubric.report?data.reports.map(s=>s.enrollment_id):
-    data.scores.filter(s=>s.enrollment_id).map(s=>s.enrollment_id));
+    data.scores.filter(s=>s.enrollment_id&&s.score!=null).map(s=>s.enrollment_id));
   const studentRow=(s,g=0)=>`<button class="list-button ${g?'indent':''} ${student?.id===s.id?'active':''}" data-action="select-student" data-id="${s.id}" data-group="${g}"><span><strong>${safe(s.name)}</strong></span>${graded.has(s.id)?tag('已评','good'):''}</button>`;
   const filtered=s=>s&&(!state.section||s.section_id===state.section);
   const groups=data.groups.filter(g=>!state.section||g.section_id===state.section||g.members.some(m=>filtered(byId.get(m.enrollment_id))));

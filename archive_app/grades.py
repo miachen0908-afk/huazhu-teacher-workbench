@@ -172,7 +172,11 @@ def gradebook(ws, section_id):
             JOIN enrollments e ON e.id=x.enrollment_id JOIN tasks t ON t.id=x.task_id
             WHERE e.section_id=? AND t.offering_id=?''', (section_id, section['offering_id'])):
             maximum = rubrics.task_maximum(json.loads(row['rubric']))
-            scores[row['enrollment_id'], row['task_id']] = Decimal(str(linked[row['id']])) if row['id'] in linked else percent_score(row['score'], maximum)
+            if row['id'] in linked:
+                value = linked[row['id']]
+                scores[row['enrollment_id'], row['task_id']] = Decimal(str(value)) if value is not None else None
+            else:
+                scores[row['enrollment_id'], row['task_id']] = percent_score(row['score'], maximum)
         templates = [row['path'] for row in db.execute('''SELECT path FROM sources WHERE kind='归档模板'
             AND (offering_id IS NULL OR offering_id=?) AND (section_id IS NULL OR section_id=?)
             AND label LIKE '%过程性考核成绩登记表%.xlsx' ORDER BY section_id DESC,offering_id DESC,id DESC''',

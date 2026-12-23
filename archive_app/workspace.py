@@ -419,6 +419,11 @@ class Workspace:
         if group is not None:
             db.execute('''INSERT INTO group_members VALUES(?,?,?) ON CONFLICT(group_id,enrollment_id)
                 DO UPDATE SET expected=max(expected,excluded.expected)''', (group, enrollment, int(expected)))
+            film = db.execute('SELECT official,draft,revision FROM group_film_reviews WHERE task_id=? AND group_id=?',
+                              (task, group)).fetchone()
+            if film and film['official']:
+                from .film_reviews import effective_film, sync_member_scores
+                sync_member_scores(self, db, task, group, effective_film(film['official'], film['draft']), film['revision'])
         else:
             db.execute('DELETE FROM group_members WHERE enrollment_id=? AND group_id IN (SELECT id FROM work_groups WHERE task_id=?)',
                        (enrollment, task))
