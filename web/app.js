@@ -567,6 +567,34 @@ function gradesPage(){
       <td class="grade-result">${gradeValue(row.process)}</td></tr>`).join('')}</tbody>
     </table></div>${rows.length?'':empty('课程管理中，该教学班暂无学生。')}</form>`;
 }
+function overallDistributionPanel(book){
+  const result=book.overallDistribution;
+  if(!result)return '';
+  const ranges=['[90, 100]','[80, 90)','[70, 80)','[60, 70)','[0, 60)'];
+  const limitExceeded=band=>result.count>0&&band.count*5>result.count;
+  const exceeds=result.bands.filter((band,i)=>(i===0||i===4)&&limitExceeded(band));
+  const status=result.count===0?'暂无有效总成绩':exceeds.length?
+    exceeds.map(band=>`${band.label==='优'?'优秀率':'不及格率'} ${band.share.toFixed(2)}% 超过 20%`).join('，'):
+    '优秀率及不及格率均未超过 20%';
+  const percentage=(band,i)=>{
+    const exceeded=(i===0||i===4)&&limitExceeded(band);
+    return `<td class="${exceeded?'distribution-exceeded':''}">${band.share==null?'—':band.share.toFixed(2)+'%'}${exceeded?'<span class="row-sub">超出上限</span>':''}</td>`;
+  };
+  return `<section class="panel grade-panel" id="overall-distribution">
+    ${header('总成绩分布统计','按当前教学班的成绩录入粘贴表自动汇总',tag(status,exceeds.length?'warn':result.count?'good':'info'))}
+    <div class="panel-body">
+      <div class="table-wrap"><table class="grade-table distribution-table" aria-label="总成绩分布统计"><thead><tr>
+        <th scope="col">统计项目</th>${result.bands.map((band,i)=>`<th scope="col">${ranges[i]}<br>（${band.label}）</th>`).join('')}
+        <th scope="col">实考人数</th><th scope="col">最高成绩</th><th scope="col">最低成绩</th><th scope="col">平均成绩</th>
+      </tr></thead><tbody>
+        <tr><th scope="row">人数</th>${result.bands.map(band=>`<td>${band.count}</td>`).join('')}
+          <td>${result.count}</td><td>${result.highest==null?'—':natural(result.highest)}</td>
+          <td>${result.lowest==null?'—':natural(result.lowest)}</td><td>${result.average==null?'—':natural(result.average)}</td></tr>
+        <tr><th scope="row">比例（%）</th>${result.bands.map(percentage).join('')}<td>${result.count?'100.00%':'—'}</td><td>—</td><td>—</td><td>—</td></tr>
+      </tbody></table></div>
+      <p class="subtle">按已有有效总成绩计入实考人数，含 0 分。待汇总或无考试资格的学生共 ${book.rows.length-result.count} 人。优秀率与不及格率上限均为 20%。</p>
+    </div></section>`;
+}
 function entryPanel(){
   const {plan,rows,tasks,finalTask,entryColumns}=state.gradebook;
   const finals=tasks['期末作品']||[];
@@ -583,7 +611,7 @@ function entryPanel(){
     ${btn('导出粘贴模板','export-grades',{className:'small primary',data:`data-kind="register" ${disabled}`})}</div>`)}
     <div class="panel-body grade-explainer"><p>${safe(source)} 平时成绩取自过程考核总评。</p>${selector}</div>
     <div class="table-wrap"><table class="grade-table"><thead><tr>${entryColumns.map(label=>`<th>${safe(label)}</th>`).join('')}</tr></thead>
-      <tbody>${rows.map(row=>`<tr>${row.entry.map((value,index)=>`<td class="${index===7?'grade-result':index<2?'nobr':''}">${safe(value??'')}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>`;
+      <tbody>${rows.map(row=>`<tr>${row.entry.map((value,index)=>`<td class="${index===7?'grade-result':index<2?'nobr':''}">${safe(value??'')}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>`+overallDistributionPanel(state.gradebook);
 }
 function academicPage(){
   const portal=state.overview.academicPortal;

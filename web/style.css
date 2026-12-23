@@ -130,3 +130,7 @@ input.task-file{padding:8px 10px;color:var(--muted)}.task-file::file-selector-bu
 .standard-table th:has(input){min-width:132px}
 .standard-table textarea{min-height:54px}
 .standard-table th .button{margin-top:5px}
+
+.distribution-table th,.distribution-table td{text-align:center;white-space:nowrap;vertical-align:middle}
+.distribution-table .distribution-exceeded{background:#fff0ef;color:#a32323;font-weight:700}
+.distribution-table .distribution-exceeded .row-sub{color:inherit}

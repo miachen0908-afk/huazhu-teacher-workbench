@@ -678,7 +678,9 @@ class Handler(BaseHTTPRequestHandler):
             if grade_route:
                 section, kind = int(grade_route[1]), grade_route[2]
                 if not kind:
-                    return self.respond(grades.gradebook(ws, section)[0])
+                    book = grades.gradebook(ws, section)[0]
+                    book['overallDistribution'] = quality_reports.distribution(row['total'] for row in book['rows'])
+                    return self.respond(book)
                 if kind == 'quality':
                     return self.respond(quality_reports.report_for_section(ws, section))
                 if kind == 'quality.pdf':
