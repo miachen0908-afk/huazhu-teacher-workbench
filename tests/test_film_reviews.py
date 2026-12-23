@@ -55,3 +55,17 @@ class FilmReviewTests(unittest.TestCase):
             score=ws.save_score(1,{**request,'film_adjustment':10,'version':score['revision']})
             self.assertEqual(score['score'],98)
             self.assertEqual(ws.review(1)['films'][0]['official']['total'],88)
+
+            # Confirming a changed group score recalculates the saved personal adjustment.
+            changed=save(ws,{'task':1,'group':group,'video':1,'revision':3,'confirm':True,
+                             'scores':[25,20,20,10],'manual':'重新评阅','labels':{}})
+            self.assertEqual(changed['official']['total'],75)
+            self.assertEqual(changed['updated_scores'][0]['score'],85)
+            self.assertEqual(changed['updated_scores'][0]['rubric']['film_adjustment']['points'],10)
+            from archive_app.grades import gradebook
+            self.assertEqual(gradebook(ws,1)[0]['rows'][0]['values']['final'],85)
+            # Simulate a score left behind by the previous program.
+            with ws.connect() as db:
+                db.execute('UPDATE scores SET score=98 WHERE task_id=1 AND enrollment_id=1')
+            reopened=Workspace(ws.directory)
+            self.assertEqual(gradebook(reopened,1)[0]['rows'][0]['values']['final'],85)

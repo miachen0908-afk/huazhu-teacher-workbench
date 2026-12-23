@@ -844,7 +844,12 @@ async function saveFilm(confirmed=false){
     try{
       const result=await api('film-review-save',payload);
       d.revision=result.revision;d.status=confirmed?'已完成':'草稿已保存';
-      if(state.review?.task.id===d.task)state.review.films=state.review.films.filter(r=>r.group_id!==d.group).concat(result);
+      if(state.review?.task.id===d.task){
+        const {updated_scores=[],...record}=result;
+        state.review.films=state.review.films.filter(r=>r.group_id!==d.group).concat(record);
+        const changed=new Set(updated_scores.map(score=>score.id));
+        state.review.scores=state.review.scores.filter(score=>!changed.has(score.id)).concat(updated_scores);
+      }
       return true;
     }catch(error){d.dirty=true;d.status='保存失败：'+error.message;return false;}
     finally{const output=$('#film-status');if(output)output.textContent=d.status;}

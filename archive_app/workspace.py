@@ -88,6 +88,10 @@ class Workspace:
                 db.execute('INSERT OR IGNORE INTO assignment_scope_migrated VALUES(1)')
         from .student_identity import migrate
         migrate(self.database)
+        from .film_reviews import sync_existing_member_scores
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            sync_existing_member_scores(self, db)
 
     @contextmanager
     def connect(self):

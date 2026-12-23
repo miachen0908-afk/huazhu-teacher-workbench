@@ -13,6 +13,36 @@ def level(score, maximum, levels):
     return next(i for i, item in enumerate(levels) if score * 100 >= item['min'] * maximum)
 
 
+def sync_member_scores(ws, db, task_id, group_id, official, revision):
+    """Recalculate previously confirmed personal adjustments from the confirmed group score."""
+    base = float(official['total']) * 100 / official['rubric']['max']
+    updated = []
+    rows = db.execute("""SELECT s.* FROM scores s JOIN group_members m
+        ON m.enrollment_id=s.enrollment_id
+        WHERE s.task_id=? AND m.group_id=?""", (task_id, group_id)).fetchall()
+    for row in rows:
+        snapshot = json.loads(row['rubric'])
+        adjustment = snapshot.get('film_adjustment')
+        if not adjustment or adjustment.get('group') != group_id:
+            continue
+        total = max(0, min(100, round(base + adjustment['points'], 2)))
+        if row['score'] == total and adjustment.get('base') == base:
+            continue
+        snapshot['film_adjustment'] = {**adjustment, 'base': base, 'revision': revision}
+        score_task = {'id': task_id, 'mode': snapshot['mode'], 'rubric': snapshot}
+        updated.append(ws.record_score(db, score_task, row['enrollment_id'], None,
+                                       total, json.loads(row['parts']), row['appraisal'], row['teacher_note']))
+    return updated
+
+
+def sync_existing_member_scores(ws, db):
+    films = db.execute("""SELECT task_id,group_id,official,revision FROM group_film_reviews
+        WHERE official IS NOT NULL""").fetchall()
+    for film in films:
+        sync_member_scores(ws, db, film['task_id'], film['group_id'],
+                           json.loads(film['official']), film['revision'])
+
+
 def save(ws, data):
     task_id, group_id = int(data['task']), int(data['group'])
     confirmed = data.get('confirm') is True
@@ -71,9 +101,11 @@ def save(ws, data):
             VALUES(?,?,?,?,?) ON CONFLICT(task_id,group_id) DO UPDATE SET draft=excluded.draft,
             official=excluded.official,revision=excluded.revision,updated_at=CURRENT_TIMESTAMP""",
             (task_id,group_id,None if confirmed else content,official,revision))
+        updated_scores = []
         if confirmed:
             db.execute('INSERT INTO group_film_history(task_id,group_id,snapshot) VALUES(?,?,?)',(task_id,group_id,content))
-        return {'group_id':group_id,'draft':None if confirmed else snapshot,'official':json.loads(official) if official else None,'revision':revision}
+            updated_scores = sync_member_scores(ws, db, task_id, group_id, snapshot, revision)
+        return {'updated_scores': updated_scores, 'group_id':group_id,'draft':None if confirmed else snapshot,'official':json.loads(official) if official else None,'revision':revision}
 
 
 def records(db,task):
