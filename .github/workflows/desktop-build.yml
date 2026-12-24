@@ -1,0 +1,46 @@
+name: Build desktop installers
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: mac-arm64
+          - runner: macos-15-intel
+            platform: mac-x64
+          - runner: windows-2025
+            platform: windows-x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r desktop/requirements.txt
+      - run: python -m unittest discover -s tests -p test_desktop_data.py
+      - run: python desktop/build.py
+      - if: runner.os == 'macOS'
+        run: |
+          dist/华珠教师归档助手.app/Contents/MacOS/HuazhuTeacherWorkbench --smoke-test --data "$RUNNER_TEMP/huazhu-smoke"
+          ditto -c -k --keepParent dist/华珠教师归档助手.app "dist/HuazhuTeacherWorkbench-${{ matrix.platform }}.zip"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $process = Start-Process dist/HuazhuTeacherWorkbench/HuazhuTeacherWorkbench.exe -ArgumentList '--smoke-test', '--data', "`"$env:RUNNER_TEMP\huazhu-smoke`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Desktop smoke test failed: $($process.ExitCode)" }
+          Compress-Archive -Path dist/HuazhuTeacherWorkbench -DestinationPath "dist/HuazhuTeacherWorkbench-${{ matrix.platform }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HuazhuTeacherWorkbench-${{ matrix.platform }}
+          path: dist/HuazhuTeacherWorkbench-${{ matrix.platform }}.zip
+          if-no-files-found: error

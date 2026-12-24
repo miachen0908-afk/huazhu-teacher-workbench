@@ -27,7 +27,8 @@ def section_groups(db,task,section):
 
 
 def review_roster(ws, db, task):
-    students = ws.students(db, task['offering_id'])
+    from .folder_groups import roster_review_students
+    students = roster_review_students(ws, db, task) if task['kind']=='期末作品' else ws.students(db, task['offering_id'])
     groups = [dict(row) for row in db.execute('SELECT id,label FROM work_groups WHERE task_id=?', (task['id'],))]
     memberships = {row['enrollment_id']: row['group_id'] for row in db.execute('''
         SELECT m.enrollment_id,m.group_id FROM group_members m JOIN work_groups g ON g.id=m.group_id

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>华珠教师归档助手</title>
+<style>
+body { font: 17px system-ui, sans-serif; background: #f5f7fa; color: #182635; margin: 0; }
+main { max-width: 640px; margin: 15vh auto; background: white; padding: 40px; border-radius: 18px; }
+p { line-height: 1.7; }
+button { font: inherit; padding: 10px 16px; border: 1px solid #9aa9b8; border-radius: 8px; background: white; cursor: pointer; }
+button:first-child { background: #174f75; color: white; border-color: #174f75; }
+#error { color: #9e2828; }
+</style>
+<main>
+<h1>设置华珠教师归档助手</h1>
+<p>已有数据的老师可以导入旧版运行数据文件夹。程序会复制并检查数据，保留旧文件夹。请先关闭旧版工作台。</p>
+<div><button type="button" data-migrate="yes">导入旧版数据</button> <button type="button">创建空工作区</button></div>
+<p id="error" role="alert"></p>
+</main>
+<script>
+const buttons = [...document.querySelectorAll('button')];
+window.addEventListener('pywebviewready', () => {
+  buttons.forEach(button => button.onclick = async () => {
+    buttons.forEach(item => item.disabled = true);
+    const status = document.getElementById('error');
+    status.textContent = '';
+    try {
+      status.textContent = await window.pywebview.api.open_workspace(button.dataset.migrate === 'yes') || '';
+    } catch (error) {
+      status.textContent = String(error);
+    } finally {
+      buttons.forEach(item => item.disabled = false);
+    }
+  });
+});
+</script>
+</html>

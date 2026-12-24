@@ -1,23 +1,19 @@
-from copy import copy
 from io import BytesIO
 from math import ceil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unicodedata import east_asian_width
-from zipfile import BadZipFile
 
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.page import PageMargins
 
 from .assignment_summary import appraisal_title, read_summary
-from .grades import ENTRY_COLUMNS, PROCESS_FIELDS, PROCESS_LABELS, gradebook
+from .grades import ENTRY_COLUMNS, gradebook
 from .imports import convert, libreoffice
 from .workspace import name_segment
 
-PROCESS_TITLE = '过程性考核成绩登记表'
 REGISTER_TITLE = '成绩录入粘贴模板'
 
 
@@ -29,126 +25,10 @@ def set_cell(sheet, row, column, value):
     return cell
 
 
-def percent(value):
-    return '待确认' if value is None else f'{value:g}%'
-
-
-def process_template(paths):
-    for path in paths:
-        try:
-            book = load_workbook(Path(path))
-        except (OSError, InvalidFileException, BadZipFile, ValueError):
-            continue
-        for sheet in book.worksheets:
-            footer = next((area for area in sheet.merged_cells.ranges if area.min_row > 6
-                           and area.min_row == area.max_row and area.min_col == 1 and area.max_col == 8
-                           and str(sheet.cell(area.min_row, 1).value).startswith('任课教师')), None)
-            if (footer and tuple(sheet.cell(5, col).value for col in range(1, 4)) == ('序号', '学号', '姓名')
-                    and PROCESS_TITLE in str(sheet['A1'].value)):
-                for other in book.worksheets:
-                    if other is not sheet:
-                        book.remove(other)
-                book.active = book.index(sheet)
-                return book, sheet, footer
-        book.close()
-    return None, None, None
-
-
-def fill_template(sheet, data, original_footer):
-    section, plan, rows = (data[key] for key in ('section', 'plan', 'rows'))
-    footer = 7 + len(rows)
-    body_styles = [copy(sheet.cell(7, col)._style) for col in range(1, 9)]
-    footer_style = copy(sheet.cell(original_footer.min_row, 1)._style)
-    note = str(sheet.cell(original_footer.min_row, 1).value)
-    sheet.unmerge_cells(str(original_footer))
-    sheet.delete_rows(7, sheet.max_row - 6)
-    sheet.merge_cells(start_row=footer, start_column=1, end_row=footer, end_column=8)
-    # The first footer line may contain the teacher and date from an example class.
-    instructions = note.partition('\n')[2]
-    cell = set_cell(sheet, footer, 1, f"任课教师：{section['teacher'] or ''}                 日期：\n{instructions}")
-    cell._style = footer_style
-    sheet.row_dimensions[footer].height = 75
-    sheet.title = PROCESS_TITLE
-    set_cell(sheet, 2, 1, section['term'])
-    sheet['A3'] = f"开课单位：{section['department'] or ''}    课程名称：{section['course']}    课程编码：{section['course_code']}"
-    sheet['A4'] = f"考核方式：{section['assessment'] or '—'}    班级：{section['name']}（{section['code']}）    人数：{len(rows)}"
-    sheet['A4'].alignment = copy(sheet['A4'].alignment) + Alignment(wrap_text=True)
-    sheet.row_dimensions[4].height = max(sheet.row_dimensions[4].height or 0, 27)
-    sheet.column_dimensions['B'].width = 17
-    sheet.column_dimensions['C'].width = 13
-    sheet.column_dimensions['G'].hidden = True
-    for col, (key, label) in enumerate(zip(PROCESS_FIELDS, PROCESS_LABELS), start=4):
-        set_cell(sheet, 5, col, label)
-        set_cell(sheet, 6, col, f'占比 {percent(plan.get(key))}')
-    for index, row in enumerate(rows, start=1):
-        row_number = index + 6
-        values = [index, row['number'], row['name'], *(row['values'][key] for key in PROCESS_FIELDS), None, row['process']]
-        for col, value in enumerate(values, start=1):
-            cell = set_cell(sheet, row_number, col, value)
-            cell._style = body_styles[col - 1]
-        sheet.row_dimensions[row_number].height = 15
-    sheet.print_area = f'A1:H{footer}'
-    sheet.print_title_rows = '1:6'
-    sheet.sheet_view.showGridLines = False
-    fit_print_width(sheet)
-    if len(rows) <= 48:
-        sheet.page_setup.fitToHeight = 1
-
-
 def fit_print_width(sheet):
     sheet.page_setup.fitToWidth = 1
     sheet.page_setup.fitToHeight = 0
     sheet.sheet_properties.pageSetUpPr.fitToPage = True
-
-
-def standard_process_book(data):
-    section, plan, rows = (data[key] for key in ('section', 'plan', 'rows'))
-    book = Workbook()
-    sheet = book.active
-    sheet.title = PROCESS_TITLE
-    columns = ('序号', '学号', '姓名', *PROCESS_LABELS, '过程考核总评成绩')
-    weights = '    '.join(f'{label} {percent(plan.get(key))}' for key, label in
-                         zip(PROCESS_FIELDS, PROCESS_LABELS))
-    notes = [
-        sheet.title,
-        f"{section['term']}    {section['course']}（{section['course_code']}）    教学班 {section['code']}",
-        f"任课教师 {section['teacher'] or '—'}    名单 {len(rows)} 人" +
-        (f" / 课表 {section['expected']} 人" if section['expected'] is not None else ''),
-        weights,
-    ]
-    for index, note in enumerate(notes, start=1):
-        sheet.merge_cells(start_row=index, start_column=1, end_row=index, end_column=len(columns))
-        cell = set_cell(sheet, index, 1, note)
-        cell.font = Font(name='等线', size=15 if index == 1 else 11, bold=index == 1, color='19314A')
-        sheet.row_dimensions[index].height = 24 if index == 1 else 18
-    header = len(notes) + 1
-    for col, (label, width) in enumerate(zip(columns, (8, 20, 15, 15, 15, 15, 23)), start=1):
-        cell = set_cell(sheet, header, col, label)
-        cell.fill = PatternFill('solid', fgColor='244B69')
-        cell.font = Font(name='等线', bold=True, color='FFFFFF')
-        cell.alignment = Alignment(horizontal='center')
-        sheet.column_dimensions[get_column_letter(col)].width = width
-    sheet.row_dimensions[header].height = 23
-    for index, row in enumerate(rows, start=1):
-        results = [*(row['values'][key] for key in PROCESS_FIELDS), row['process']]
-        for col, value in enumerate([index, row['number'], row['name'], *results], start=1):
-            cell = set_cell(sheet, header + index, col, value)
-            cell.font = Font(name='等线', size=11)
-            if col == 1 or col >= 4:
-                cell.alignment = Alignment(horizontal='center')
-            if index % 2 == 0:
-                cell.fill = PatternFill('solid', fgColor='EFF5FA')
-    last_column = get_column_letter(len(columns))
-    sheet.freeze_panes = f'D{header + 1}'
-    sheet.auto_filter.ref = f'A{header}:{last_column}{header + len(rows)}'
-    sheet.print_area = f'A1:{last_column}{header + len(rows)}'
-    sheet.print_title_rows = f'1:{header}'
-    sheet.sheet_view.showGridLines = False
-    sheet.page_setup.orientation = 'landscape'
-    sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
-    sheet.page_margins = PageMargins(left=.3, right=.3, top=.35, bottom=.35, header=.15, footer=.15)
-    fit_print_width(sheet)
-    return book
 
 
 def entry_book(data):
@@ -254,17 +134,13 @@ def roll_call_book(data):
 
 
 def export_grades(ws, section_id, kind):
-    data, templates = gradebook(ws, section_id)
+    if kind == 'process':
+        from .process_register import export
+        return export(ws,section_id)
+    data, _ = gradebook(ws, section_id)
     if not data['rows']:
         raise ValueError('请先导入当前教学班的学生名单。')
-    process = kind == 'process'
-    if process:
-        book, sheet, footer = process_template(templates)
-        if sheet is not None:
-            fill_template(sheet, data, footer)
-        else:
-            book = standard_process_book(data)
-    elif kind == 'attendance':
+    if kind == 'attendance':
         book = roll_call_book(data)
     else:
         book = entry_book(data)
@@ -273,7 +149,7 @@ def export_grades(ws, section_id, kind):
         payload = stream.getvalue()
     book.close()
     section = data['section']
-    title = {'process': PROCESS_TITLE, 'register': REGISTER_TITLE, 'attendance': '上课点名册'}[kind]
+    title = {'register': REGISTER_TITLE, 'attendance': '上课点名册'}[kind]
     name = name_segment(f"{section['term']}-{section['code']}-{section['course']}-{title}")
     if kind == 'register' and libreoffice():
         with TemporaryDirectory(prefix='archive-grade-entry-') as directory:

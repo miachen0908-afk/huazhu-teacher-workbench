@@ -286,7 +286,9 @@ class Workspace:
                 offering['tasks'] = [decoded(row, 'rubric') for row in db.execute('''SELECT t.*,s.id document_id,s.label document_name
                     FROM tasks t LEFT JOIN task_documents d ON d.task_id=t.id LEFT JOIN sources s ON s.id=d.source_id
                     WHERE t.offering_id=? ORDER BY t.id''', (offering['id'],))]
+                from .course_roster import roster_check
                 for section in offering['sections']:
+                    section['rosterCheckedAt'] = roster_check(db,section['id'])['checkedAt']
                     items = self.project_rows(db, {'id': section['project_id'], 'directory': section['directory']}) if section['project_id'] else []
                     section['materials'] = items
                     section['required'] = sum(item['status'] != '不适用' for item in items)
@@ -350,19 +352,20 @@ class Workspace:
     def review(self, task_id):
         with self.connect() as db:
             task = self.task(db, task_id)
-            students = self.students(db, task['offering_id'])
-            from .folder_groups import formal_students
-            formal_ids={person['id'] for section in {student['section_id'] for student in students}
-                        for person in formal_students(self,db,task,section)}
-            for student in students:student['formalRoster']=student['id'] in formal_ids
+            from .folder_groups import roster_review_students
+            students = roster_review_students(self, db, task) if task['kind']=='期末作品' else self.students(db, task['offering_id'])
+            visible_ids = {person['id'] for person in students}
             groups = [dict(row) for row in db.execute('SELECT g.*,scope.section_id saved_section FROM work_groups g LEFT JOIN group_section_scope scope ON scope.group_id=g.id WHERE task_id=?', (task_id,))]
             groups.sort(key=lambda g: (group_number(g['label']) or 999, g['label']))
             for group in groups:
                 identity=group['identity'].split(':',2)
                 group['section_id']=group.pop('saved_section') or (int(identity[1]) if identity[0]=='class' and len(identity)>1 and identity[1].isdigit() else None)
-                group['members'] = [dict(row) for row in db.execute('SELECT enrollment_id,expected FROM group_members WHERE group_id=? AND enrollment_id NOT IN (SELECT enrollment_id FROM roster_removed)', (group['id'],))]
+                group['members'] = [dict(row) for row in db.execute('SELECT enrollment_id,expected FROM group_members WHERE group_id=?', (group['id'],))
+                                    if row['enrollment_id'] in visible_ids]
                 group['issues'] = [dict(row) for row in db.execute('SELECT identifier,reason FROM group_issues WHERE group_id=?', (group['id'],))]
             files = [decoded(row, 'metadata') for row in db.execute('SELECT * FROM work_files WHERE task_id=? ORDER BY name,id', (task_id,))]
+            if task['kind']=='期末作品':
+                files = [file for file in files if file['enrollment_id'] is None or file['enrollment_id'] in visible_ids]
             for file in files:
                 file['available'] = bool(file['available'] and Path(file['path']).is_file())
             scores = [decoded(row, 'parts', 'rubric') for row in db.execute('SELECT scores.*,(SELECT max(id) FROM score_history WHERE score_id=scores.id) revision FROM scores WHERE task_id=?', (task_id,))]

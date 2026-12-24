@@ -1,4 +1,4 @@
-"""Fill only the existing cover paragraphs and exam-record cells."""
+"""Populate known school template fields without filling approval or signature areas."""
 import json
 import re
 from collections import defaultdict
@@ -21,7 +21,7 @@ KEYS = {'01': ('term', 'department', 'section', 'course', 'teacher'),
 
 def context(db, section):
     record = db.execute('''SELECT s.*,o.teacher,o.department,c.name course,t.name term,
-        (SELECT count(*) FROM enrollments e WHERE e.section_id=s.id AND e.identity_status='confirmed') enrolled
+        (SELECT count(*) FROM enrollments e WHERE e.section_id=s.id AND e.identity_status='confirmed' AND e.id NOT IN (SELECT enrollment_id FROM roster_removed)) enrolled
         FROM sections s JOIN offerings o ON o.id=s.offering_id JOIN courses c ON c.id=o.course_id
         JOIN terms t ON t.id=o.term_id WHERE s.id=?''', (section,)).fetchone()
     if not record:
@@ -36,7 +36,7 @@ def context(db, section):
         warnings.append(f"名册 {record['enrolled']} 人，课表 {record['expected']} 人，应考人数使用名册人数，请核对。")
     identities = defaultdict(set)
     for row in db.execute('''SELECT r.enrollment_id,r.details FROM imported_rows r JOIN enrollments e ON e.id=r.enrollment_id
-        WHERE e.section_id=?''', (section,)):
+        WHERE e.section_id=? AND e.id NOT IN (SELECT enrollment_id FROM roster_removed)''', (section,)):
         for field, value in imports.identity_values(json.loads(row['details']).get('columns', [])):
             if field == 'faculty':
                 identities[row['enrollment_id']].add(value)
@@ -134,6 +134,27 @@ def fill_docx(payload, number, values):
                                 fonts.set(W+font,'Arial Unicode MS')
                 else:
                     patch_text(p, values[key], start)
+        elif number in ('02', '03', '07'):
+            if number == '07':
+                paragraphs = body.findall(W+'p')
+                if len(paragraphs) < 3 or '试卷评阅记录表' not in ''.join(t.text or '' for t in paragraphs[1].iter(W+'t')):
+                    raise ValueError('评阅记录表结构不符，请手动填写。')
+                if not ''.join(t.text or '' for t in paragraphs[2].iter(W+'t')).strip():
+                    patch_text(paragraphs[2], values['course'] + ' · ' + values['section'])
+            else:
+                labels = {'课程名称':'course', '开课单位':'department', '任课教师':'teacher', '考核学期':'term'}
+                for row in body.iter(W+'tr'):
+                    cells = row.findall(W+'tc')
+                    for index, cell in enumerate(cells[:-1]):
+                        label = ''.join(t.text or '' for t in cell.iter(W+'t')).strip()
+                        if label in labels:
+                            dest = cells[index+1]
+                            if not ''.join(t.text or '' for t in dest.iter(W+'t')).strip():
+                                patch_text(dest, values[labels[label]])
+                if number == '02':
+                    for paragraph in body.findall(W+'p'):
+                        if '学年第' in ''.join(t.text or '' for t in paragraph.iter(W+'t')):
+                            patch_text(paragraph, values['term'])
         elif number == '08':
             table = body.find(W+'tbl')
             rows = table.findall(W+'tr')

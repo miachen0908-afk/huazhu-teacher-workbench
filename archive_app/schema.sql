@@ -260,3 +260,49 @@ CREATE TABLE IF NOT EXISTS individual_report_reviews (
 CREATE TABLE IF NOT EXISTS roster_removed (
  enrollment_id INTEGER PRIMARY KEY REFERENCES enrollments ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS archive_templates (
+ id INTEGER PRIMARY KEY, number TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
+ assessment TEXT NOT NULL, required_fields TEXT NOT NULL, source TEXT NOT NULL,
+ file_name TEXT NOT NULL, checksum TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE(number,name,version)
+);
+CREATE TABLE IF NOT EXISTS archive_template_dates (
+ template_id INTEGER PRIMARY KEY REFERENCES archive_templates ON DELETE CASCADE, displayed_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS archive_template_history (
+ path TEXT PRIMARY KEY, file_name TEXT NOT NULL, metadata TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS archive_rules (
+ section_id INTEGER NOT NULL REFERENCES sections, number TEXT NOT NULL, settings TEXT NOT NULL,
+ PRIMARY KEY(section_id,number)
+);
+CREATE TABLE IF NOT EXISTS archive_files (
+ id INTEGER PRIMARY KEY, section_id INTEGER NOT NULL REFERENCES sections, number TEXT NOT NULL,
+ path TEXT NOT NULL, origin TEXT NOT NULL, checksum TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0,
+ signed INTEGER NOT NULL DEFAULT 0, printing INTEGER NOT NULL DEFAULT 1,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(section_id,number,path)
+);
+CREATE TABLE IF NOT EXISTS archive_versions (
+ id INTEGER PRIMARY KEY, section_id INTEGER NOT NULL REFERENCES sections, version INTEGER NOT NULL,
+ directory TEXT NOT NULL UNIQUE, draft INTEGER NOT NULL, manifest TEXT NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(section_id,version)
+);
+CREATE TABLE IF NOT EXISTS archive_grade_checks (
+ section_id INTEGER PRIMARY KEY REFERENCES sections, checksum TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS archive_exclusions (
+ section_id INTEGER NOT NULL REFERENCES sections, number TEXT NOT NULL, path TEXT NOT NULL,
+ PRIMARY KEY(section_id,number,path)
+);
+
+CREATE TABLE IF NOT EXISTS archive_assessment_rules (
+ assessment TEXT NOT NULL, number TEXT NOT NULL, settings TEXT NOT NULL,
+ PRIMARY KEY(assessment,number)
+);
+
+CREATE TABLE IF NOT EXISTS roster_checks (
+ section_id INTEGER PRIMARY KEY REFERENCES sections,
+ signature TEXT NOT NULL, checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

@@ -116,7 +116,7 @@ def collect_chaoxing(context, page, course, rosters, run, timeout):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='华珠教师归档工作台 V1.1 本地平台采集')
+    parser = argparse.ArgumentParser(description='华珠教师归档助手 · 本地平台采集')
     parser.add_argument('--data', type=Path, default=Path(__file__).resolve().parents[2] / '运行数据')
     parser.add_argument('--platform', choices=('all', 'academic', 'chaoxing'), default='all')
     parser.add_argument('--course', default='影视灯光设计')

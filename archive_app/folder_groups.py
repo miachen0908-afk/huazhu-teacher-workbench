@@ -29,7 +29,9 @@ def preview(ws,data):
         default=int(data['section'])
         if default not in {s['id'] for s in sections}:raise ValueError('请选择本课程默认教学班。')
         people=ws.students(db,task['offering_id'])
-        formal=formal_students(ws,db,task,default)
+        rosters=formal_rosters(db,task['offering_id'])
+        roster_ids=rosters.get(default)
+        candidates_by_roster=[person for person in people if roster_ids is None or person['id'] in roster_ids]
         existing={r['identity']:dict(r) for r in db.execute('SELECT * FROM work_groups WHERE task_id=?',(task['id'],))}
         for path,relative in files:
             candidates=[p for p in reversed(path.parents) if group_number(p.name) is not None]
@@ -47,7 +49,7 @@ def preview(ws,data):
                 for parent in path.relative_to(folder).parts[:-1][::-1]:
                     number,name=identity(parent)
                     if number or name:break
-            matches=[p for p in (formal or people) if p['section_id']==g['section'] and ((number and p['number']==number) or (not number and name and p['name']==name))]
+            matches=[p for p in candidates_by_roster if p['section_id']==g['section'] and ((number and p['number']==number) or (not number and name and p['name']==name))]
             student=matches[0] if len(matches)==1 else None
             if student and name and student['name']!=name:g['issues'].append(path.name+'：姓名与学号冲突');student=None
             member=None
@@ -58,7 +60,7 @@ def preview(ws,data):
                     member={'key':str(len(g['members'])),'number':number or '', 'name':name,'section':g['section'],'enrollment':None}
                     if student:member.update(number=student['number'] or '',name=student['name'],section=student['section_id'],enrollment=student['id'])
                     if len(matches)>1:g['issues'].append(path.name+'：同名成员需核对')
-                    elif formal and not student:g['issues'].append(path.name+'：与正式学生名册不匹配')
+                    elif roster_ids is not None and not student:g['issues'].append(path.name+'：与正式学生名册不匹配')
                     g['members'].append(member)
             kind='分工表' if re.search('分工|成员表',path.stem) else review_import.KINDS[path.suffix.lower()]
             g['files'].append({'path':str(path),'name':path.name,'kind':kind,'member':member['key'] if member and kind not in ('视频','分工表') else None})
@@ -103,7 +105,8 @@ def confirm(ws,data):
                 group=candidates[0]['id']
             else:
                 group=ws.group(db,task_id,label,f'class:{section}:{label}')
-            formal=formal_students(ws,db,task,section)
+            roster_ids=formal_rosters(db,task['offering_id']).get(section)
+            formal=[person for person in ws.students(db,task['offering_id']) if person['id'] in (roster_ids or set())]
             scope_group(db,group,section)
             members={}
             for m in g.get('members',[]):
@@ -111,7 +114,7 @@ def confirm(ws,data):
                 if section!=int(g['section']):raise ValueError('成员须归入所选教学班。')
                 if not name and not number:continue
                 enrollment=m.get('enrollment')
-                if formal:
+                if roster_ids is not None:
                     matches=[person for person in formal if
                              (not number or person['number']==number) and (not name or person['name']==name)]
                     if enrollment:
@@ -158,14 +161,35 @@ def class_groups(db,task,section,label):
     return matching_groups(groups,label)
 
 
+def formal_rosters(db, offering):
+    """Return sections with roster history and their active formal members."""
+    rows = db.execute("""SELECT src.section_id, src.kind, e.id
+        FROM sources src
+        LEFT JOIN imported_rows r ON r.source_id=src.id
+        LEFT JOIN enrollments e ON e.id=r.enrollment_id AND e.section_id=src.section_id
+            AND e.identity_status='confirmed' AND e.id NOT IN (SELECT enrollment_id FROM roster_removed)
+            AND EXISTS (SELECT 1 FROM students p WHERE p.id=e.student_id AND p.number IS NOT NULL)
+        WHERE src.offering_id=? AND src.section_id IS NOT NULL
+            AND (src.kind='学生名单' OR (src.kind='学习通签到' AND src.path NOT LIKE 'upload:%'))
+        ORDER BY src.kind='学生名单' DESC""", (offering,))
+    rosters, kinds = {}, {}
+    for section, kind, enrollment in rows:
+        ids = rosters.setdefault(section, set())
+        if kinds.setdefault(section, kind) == kind and enrollment is not None:
+            ids.add(enrollment)
+    return rosters
+
+
+def roster_review_students(ws, db, task):
+    rosters = formal_rosters(db, task['offering_id'])
+    students = ws.students(db, task['offering_id'])
+    return [dict(person, formalRoster=person['section_id'] in rosters) for person in students
+            if person['section_id'] not in rosters or person['id'] in rosters[person['section_id']]]
+
+
 def formal_students(ws, db, task, section):
-    # Course-management roster imports preserve their source on each enrollment.
-    ids = {row[0] for row in db.execute("""SELECT DISTINCT e.id FROM enrollments e
-        JOIN imported_rows r ON r.enrollment_id=e.id JOIN sources s ON s.id=r.source_id
-        JOIN students p ON p.id=e.student_id
-        WHERE e.section_id=? AND e.identity_status='confirmed' AND p.number IS NOT NULL
-        AND (s.kind='学生名单' OR (s.kind='学习通签到' AND s.path NOT LIKE 'upload:%'))""", (section,))}
-    return [person for person in ws.students(db, task['offering_id']) if person['id'] in ids]
+    return [person for person in roster_review_students(ws, db, task)
+            if person['section_id'] == section and person['formalRoster']]
 
 
 def scope_group(db, group, section):

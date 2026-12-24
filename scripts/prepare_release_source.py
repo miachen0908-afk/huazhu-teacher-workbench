@@ -8,12 +8,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = ('requirements.txt', '.gitignore', '部署说明.md',
               '启动归档助手.command', '启动归档助手.bat', '运行平台采集.command',
-              '安装依赖.command', '安装依赖.bat', '发布README.md', 'docs/.nojekyll')
+              '安装依赖.command', '安装依赖.bat', '发布README.md', 'docs/.nojekyll', '.github/workflows/desktop-build.yml')
 DIRECTORIES = {
     'archive_app': {'.py', '.sql', '.json', '.doc', '.docx'},
-    'web': {'.html', '.js', '.css', '.md', '.txt', '.gz', '.wasm'},
+    'web': {'.png','.html', '.js', '.css', '.md', '.txt', '.gz', '.wasm'},
     'tests': {'.py'},
     'scripts': {'.py'},
+    'desktop': {'.icns', '.ico','.py', '.html', '.txt', '.md', '.csv'},
     'docs': {'.html', '.css'},
 }
 

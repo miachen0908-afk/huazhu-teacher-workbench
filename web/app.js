@@ -1,5 +1,16 @@
 const $ = (query, parent = document) => parent.querySelector(query);
 const $$ = (query, parent = document) => [...parent.querySelectorAll(query)];
+function scaleWorkbench(){
+  const width=window.innerWidth, height=window.innerHeight;
+  const scale=Math.max(1,Math.min(width/1440,height/900,1.6));
+  const style=document.documentElement.style;
+  style.setProperty('--workbench-scale',String(scale));
+  style.setProperty('--workbench-width',width/scale+'px');
+  style.setProperty('--workbench-height',height/scale+'px');
+}
+scaleWorkbench();
+window.addEventListener('resize',scaleWorkbench);
+
 const main = $('#main');
 const dialog = $('#dialog');
 const safe = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -20,15 +31,17 @@ const paths = {
   plus:'<path d="M12 5v14M5 12h14"/>', file:'<path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zm0 0v7h7M8 14h8m-8 3h6"/>',
 };
 const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${paths[name] || paths.file}</svg>`;
-const nav = {home:['归档工作台','home'],platforms:['平台同步','upload'],courses:['课程管理','courses'],review:['作品评阅','review'],
-  grades:['成绩计算','check'],academic:['教务系统','file'],sources:['资料与模板','folder'],settings:['设置','check']};
+const nav = {home:['归档工作台','home'],platforms:['资料准备','upload'],courses:['课程管理','courses'],review:['作品评阅','review'],
+  grades:['成绩计算','check'],generation:['资料生成','file'],acceptance:['归档验收','folder']};
+const archivePages={acceptance:'归档验收清单',templates:'模板库'};
+const generationPages={generation:'中间材料生成','academic-entry':'成绩录入粘贴','academic-quality':'课程质量考核分析表'};
 const reviewPages={'review-final':'期末作品','review-assignments':'平时作业'};
 const gradePages={'grade-attendance':'考勤表','grade-process':'过程性成绩','grade-entry':'成绩录入粘贴'};
 const academicPages={'academic-entry':'成绩录入粘贴','academic-quality':'课程考核质量分析'};
-const pageAliases={review:'review-final',grades:'grade-attendance',academic:'academic-entry'};
+const pageAliases={common:'generation',review:'review-final',grades:'grade-attendance',academic:'academic-entry'};
 const pageFromHash=hash=>{
   const page=Object.hasOwn(pageAliases,hash)?pageAliases[hash]:hash;
-  return [nav,reviewPages,gradePages,academicPages].some(pages=>Object.hasOwn(pages,page))?page:'home';
+  return [nav,reviewPages,gradePages,generationPages,archivePages,{settings:1,sources:1}].some(pages=>Object.hasOwn(pages,page))?page:'home';
 };
 const initialHash=location.hash.slice(1);
 const state = {page:pageFromHash(initialHash), overview:null, term:'', offering:0, project:0,
@@ -91,10 +104,157 @@ function showDialog(label, content, large=false, taskForm=false){
   if(!dialog.open) dialog.showModal();
   prepareDocuments(dialog);
 }
+let dashboard={}, archiveReport=null, templateLibrary=[], archiveRevision=0, printingVersion=null;
+const archiveSections=()=>termOfferings().flatMap(offer=>offer.sections.map(s=>({...s,offer})));
+async function loadDashboard(){
+  dashboard=state.term?await api('archive-dashboard',{term:state.term}):{};
+}
+async function loadArchive(){
+  const revision=++archiveRevision;
+  const sections=archiveSections();
+  if(!sections.some(s=>s.id===state.archiveSection&&s.offer.id===state.offering))state.archiveSection=sections.find(s=>s.offer.id===state.offering)?.id||sections[0]?.id;
+  const section=state.archiveSection;
+  const [library,view]=await Promise.all([api('archive-templates',{}),
+    section?api('archive-view',{section}):null]);
+  if(revision!==archiveRevision)return;
+  templateLibrary=library;
+  archiveReport=view?.report||null;
+  if(section)dashboard[section]=view.workflow;
+}
+function archiveScope(){
+  if(!archiveReport)return empty('请先导入学期课表。');
+  return `<div class="toolbar archive-scope"><select id="archive-section" aria-label="选择教学班">${archiveSections().map(s=>option(s.id,s.offer.name+' · '+s.code+' '+s.name,state.archiveSection)).join('')}</select>
+    ${archiveReport.section.project?'':btn('创建归档项目','archive-new-project',{className:'primary'})}</div>`;
+}
+function preparationTable(){
+  const sections=archiveSections();
+  const categories=['学期课表','学生名单','学习通签到','学习通作业成绩','学生作业附件','教务系统成绩录入模板'];
+  const selected=sections.find(s=>s.id===state.archiveSection)||sections[0];
+  if(!selected)return '';
+  state.archiveSection=selected.id;
+  const records=dashboard[selected.id]?.sources||[];
+  const rows=categories.map(kind=>{
+    const source=records.find(r=>r.kind===kind)|| (kind==='学期课表'?state.overview.sources.find(r=>r.kind==='课表'):null);
+    const ready=source||kind==='学生名单'&&selected.enrolled;
+    const action={'学生名单':'roster','学期课表':'schedule','学习通签到':'attendance-upload','学习通作业成绩':'assignment-import'}[kind]||'source';
+    return `<tr><td>${kind}</td><td>${safe(selected.offer.name)}</td><td>${safe(selected.code)}</td><td>${tag(source?.missing?'文件缺失':ready?'已准备':'待处理',source?.missing?'warn':ready?'good':'')}</td><td>${safe(source?.label||'—')}</td><td>${safe(shortDate(source?.imported_at)||'—')}</td><td>${btn('手动导入',action,{className:'small',data:`data-id="${selected.id}" data-kind="${kind}"`})}</td></tr>`;
+  }).join('');
+  return `<section class="panel">${header('资料清单','',`<select id="preparation-section" aria-label="准备资料的教学班">${sections.map(s=>option(s.id,s.offer.name+' · '+s.code,selected.id)).join('')}</select>`)}
+    <div class="table-wrap"><table><thead><tr><th>类别</th><th>课程</th><th>教学班</th><th>状态</th><th>文件</th><th>导入时间</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+function generationPage(){
+  const scope=archiveScope();
+  if(!archiveReport)return scope;
+  const info=archiveReport.section;
+  const status=dashboard[info.id]?.grade;
+  const tasks=sectionBy(info.id).offer.tasks.filter(t=>t.kind==='期末作品');
+  const links=[['05','过程性考核成绩登记表','process'],['06','上课点名册','attendance'],
+    ['06','平时作业点评表','assignment'],['07','期末作业点评表','appraisal']];
+  const rows=links.map(([number,name,kind])=>{
+    const choices=kind==='appraisal'&&tasks.length>1?select('final-task','期末任务',tasks.map(t=>option(t.id,t.title)).join('')):'';
+    const disabled=kind==='appraisal'&&!tasks.length;
+    return `<tr><td>${number}</td><td>${name}${choices}</td><td>${btn('生成中间材料','archive-generate',
+      {className:'small',data:`data-kind="${kind}" data-id="${tasks[0]?.id||''}" ${disabled?'disabled':''}`})}</td></tr>`;
+  }).join('');
+  const generated=archiveReport.rows.filter(r=>['05','06','07'].includes(r.number)).flatMap(r=>r.files.filter(f=>f.origin.startsWith('本地生成')).map(f=>
+    `<tr><td>${r.number}</td><td>${safe(f.name)}</td><td>${safe(shortDate(f.created_at))}</td><td>${btn('打开','archive-preview',{className:'small',data:`data-path="${safe(f.path)}"`})}</td></tr>`)).join('');
+  return title(generationPages[state.page],'',btn('前往归档验收','navigate',{data:'data-page="acceptance"'}))+scope+
+    `<div class="actions section-gap">${tag(status?.confirmed?'成绩已确认':status?.missing?`缺少 ${status.missing} 人综合成绩`:'待确认成绩',status?.confirmed?'good':'warn')}${btn('核对成绩','navigate',{data:'data-page="grade-entry"'})}${btn('确认当前成绩','archive-grade-confirm',{data:status?.count&&!status.missing?'':'disabled'})}</div>`+
+    `<section class="panel section-gap"><table><thead><tr><th>归档编号</th><th>材料</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></section>
+    <section class="panel">${header('中间生成材料')}<table><tbody>${generated}</tbody></table>${generated?'':empty('暂无生成材料。')}</section>`;
+}
+const archiveNumbers=()=>Array.from({length:11},(_,i)=>option(String(i+1).padStart(2,'0'),String(i+1).padStart(2,'0'))).join('');
+const archiveFields={term:'学年学期',department:'开课单位',section:'教学班',course:'课程',teacher:'任课教师',faculty:'学生所在学院',expected:'应考人数'};
+function templatePage(){
+  return title('模板库','',btn('导入模板','archive-template-add',{className:'primary'}))+archiveScope()+
+    `<section class="panel"><div class="table-wrap"><table><thead><tr><th>编号</th><th>名称</th><th>版本</th><th>来源</th><th>考核类型</th><th>必填字段</th><th>日期时间</th><th>操作</th></tr></thead><tbody>
+    ${templateLibrary.map(t=>{
+      const editable=typeof t.id==='number';
+      const data=`data-id="${t.id}"`;
+      const edit=editable?`data-action="archive-template-edit" ${data} style="cursor:pointer"`:'';
+      const process=editable&&t.file_name.endsWith('.xlsx')&&(t.number==='05'||t.name.includes('过程性考核'));
+      const generate=archiveReport?.section.project&&(t.assessment==='全部'||t.assessment===archiveReport.section.assessment);
+      return `<tr><td ${edit}>${t.number}</td><td ${edit}>${safe(t.name)}</td><td ${edit}>${safe(t.version)}</td>
+        <td ${edit} class="clip" title="${safe(t.source)}">${safe(t.source)}</td><td ${edit}>${safe(t.assessment)}</td>
+        <td ${edit}>${t.required_fields.map(f=>archiveFields[f]).join('、')||'—'}</td>
+        <td ${edit} title="实际导入时间 ${safe(t.created_at||'')}">${safe(t.displayed_at||'—')}</td>
+        <td class="nobr">${btn('预览','archive-template-preview',{className:'small',data})}
+        ${generate&&(process||t.number!=='05')?btn('生成',process?'archive-process-select':'archive-template-generate',{className:'small',data}):''}
+        ${editable?btn('编辑','archive-template-edit',{className:'small',data})+btn('删除','archive-template-delete',{className:'small',data}):''}</td></tr>`;
+    }).join('')}</tbody></table></div></section>`;
+}
+function editTemplate(id){
+  const t=templateLibrary.find(item=>String(item.id)===String(id));
+  const inputs=select('number','编号',archiveNumbers().replace(`value="${t.number}"`,`value="${t.number}" selected`))+
+    field('name','名称',t.name,'required')+field('version','版本',t.version,'required')+
+    field('source','来源',t.source,'required')+field('assessment','适用考核类型',t.assessment)+
+    field('displayed_at','日期时间',t.displayed_at.replace(' ','T'),'type="datetime-local" step="1" required');
+  showDialog('编辑模板',form('archive-template-edit',`<input type="hidden" name="template" value="${t.id}">
+    <div class="form-grid">${inputs}</div><p class="subtle">实际导入时间 ${safe(t.created_at)}</p>
+    <div class="toolbar">${Object.entries(archiveFields).map(([key,label])=>`<label><input type="checkbox" name="fields" value="${key}" ${t.required_fields.includes(key)?'checked':''}> ${label}</label>`).join('')}</div>`,'✓ 完成'));
+
+}
+function acceptancePage(){
+  const scope=archiveScope();
+  if(!archiveReport)return scope;
+  const {rows,ready,required,completed,history,section}=archiveReport;
+  const entry=rows.map(r=>{
+    const files=r.files.map((f,index)=>{
+      const data=`data-id="${r.number}" data-index="${index}"`;
+      return `<div class="file-index"><div><strong>${safe(f.name)}</strong><span class="row-sub">${safe(f.origin)} · ${safe(f.role)} · ${f.printing?'打印':'免打印'}</span></div>
+        <span>${f.issue?tag(f.issue,'warn'):tag('已审核','good')}</span>
+        <div class="actions">${btn('预览','archive-preview',{className:'small',data:`data-path="${safe(f.path)}" ${f.current?'':'disabled'}`})}
+        ${btn('核对','archive-review',{className:'small',data})}${btn('取消关联','archive-unlink',{className:'small',data})}</div></div>`;
+    }).join('');
+    return `<tr><td>${r.number}</td><td><strong>${safe(r.name)}</strong><span class="row-sub">${r.signature?'须签字或审批':'须审核'} · ${r.files.length} 份</span></td><td>${files}${r.number==='10'&&r.applicable?'<p class="subtle">请单独补充归档材料。作品评阅文件不自动纳入。</p>':''}${r.applicable?r.missing.map(m=>`<p class="archive-alert">${safe(m)}</p>`).join(''):''}</td>
+      <td>${tag(r.status,r.status==='已验收'?'good':r.status==='不适用'?'':'warn')}</td>
+      <td><div class="actions">${btn('补充文件','archive-link',{className:'small',data:`data-id="${r.number}"`})}${btn('配置','archive-rule',{className:'small',data:`data-id="${r.number}"`})}</div></td></tr>`;
+  }).join('');
+  const actions=section.project?btn('生成预归档草稿','archive-publish',{data:'data-draft="1"'})+
+    btn('生成正式归档文件夹','archive-publish',{className:'primary',data:ready?'':'disabled'}):'';
+  return title('归档验收清单',`${completed} / ${required} 项通过`,actions)+scope+
+    `<section class="panel section-gap"><div class="table-wrap"><table class="acceptance-table"><thead><tr><th>编号</th><th>材料名称</th><th>关联文件与来源</th><th>验收状态</th><th>操作</th></tr></thead><tbody>${entry}</tbody></table></div></section>
+    <section class="panel">${header('归档版本')}<table><tbody>${history.map(v=>`<tr><td>V${v.version} · ${v.draft?'草稿':'正式'}</td><td>${safe(shortDate(v.created_at))}</td><td>${v.manifest.length} 份 · ${safe(v.directory)}</td><td><div class="actions">${btn('打开文件夹','archive-open',{className:'small',data:`data-id="${v.id}"`})}${v.draft?'':btn('打印准备','archive-print',{className:'small',data:`data-id="${v.id}"`})}</div></td></tr>`).join('')}</tbody></table>${history.length?'':empty('尚未生成归档目录。')}</section>`;
+}
+const archiveCheckbox=(name,label,checked=false)=>`<label><input type="checkbox" name="${name}" ${checked?'checked':''}> ${safe(label)}</label>`;
+function archiveDialog(button){
+  const {action,id,index,draft}=button.dataset;
+  const row=archiveReport?.rows[Number(id)-1];
+  const item=row?.files[Number(index)];
+  const hidden=(key,value)=>`<input type="hidden" name="${key}" value="${safe(value)}">`;
+  const number=hidden('number',id);
+  if(action==='archive-template-add')return showDialog('导入模板',form(action,pathField()+select('number','编号',archiveNumbers())+
+    field('name','名称','','required')+field('version','版本','','required')+field('assessment','适用考核类型','全部')+
+    '<p class="subtle">Word 和 Excel 使用 {{course}}、{{section}} 等占位符，PDF 使用同名文本表单字段。签字、审批和现场记录由教师填写。</p>'+
+    Object.entries(archiveFields).map(([key,label])=>`<label><input type="checkbox" name="fields" value="${key}"> ${label} · {{${key}}}</label>`).join(''),'保存模板'));
+  if(action==='archive-link'){
+    const official={'04':'教务正式成绩单','11':'教务质量分析'}[id];
+    return showDialog('补充文件',form(action,number+pathField()+select('origin','文件来源',option('教师补充','教师补充')+(official?option(official,official+' PDF（已从教务系统下载）'):'')),'关联文件'));
+  }
+  if(action==='archive-review')return showDialog('核对文件',form(action,number+hidden('path',item.path)+hidden('current',item.current)+
+    `<p>${safe(item.name)} · ${safe(item.origin)}</p>`+archiveCheckbox('approved','已核对内容、来源与教学班',item.approved)+
+    (row.signature?archiveCheckbox('signed','已确认签字或审批完整',item.signed):'')+archiveCheckbox('printing','需要打印',item.printing),'保存核对结果'));
+  if(action==='archive-rule')return showDialog('材料配置',form(action,number+field('name','归档名称',row.name,'required')+
+    select('separator','子编号分隔符',['-','.','_'].map(x=>option(x,'04'+x+'01',row.separator)).join(''))+
+    archiveCheckbox('applicable','本班适用',row.applicable)+archiveCheckbox('signature','需要签字或审批',row.signature)+archiveCheckbox('print','新增文件默认打印',row.print)+
+    archiveCheckbox('assessmentScope','同步到相同考核类型的教学班'),'保存配置'));
+  if(action==='archive-publish'){
+    const versions=archiveReport.history.filter(v=>!v.draft);
+    return showDialog(draft?'生成预归档草稿':'生成正式归档文件夹',form(action,hidden('draft',draft||'')+
+      pathField('path','选择目标目录',true)+(!draft&&versions.length?select('update','生成方式',option('','新建版本')+versions.map(v=>option(v.id,'更新 V'+v.version+'，保留原版本')).join('')):'')+
+      `<p>${archiveReport.completed} / ${archiveReport.required} 项已验收。原件和中间文件保留。</p>`,'确认生成'));
+  }
+  if(action==='archive-print'){
+    printingVersion=archiveReport.history.find(v=>v.id===+id);
+    return showDialog('打印准备',form(action,hidden('version',id)+printingVersion.manifest.map(f=>`<div class="actions"><label><input type="checkbox" name="selected" value="${safe(f.filename)}" ${f.printing?'checked':''}> ${safe(f.filename)}</label>${btn('打开','archive-open',{className:'small',data:`data-id="${id}" data-filename="${safe(f.filename)}"`})}</div>`).join('')+
+      archiveCheckbox('merge','另存合并 PDF（仅合并可读取的 PDF）'),'生成打印清单'),true);
+  }
+}
 async function reload(){
   state.overview=await api('overview');
   if(!state.overview.offerings.some(o=>o.term===state.term)) state.term=state.overview.offerings[0]?.term || '';
   if(!termOfferings().some(o=>o.id===state.offering)) state.offering=termOfferings()[0]?.id || 0;
+  if((state.page==='home'&&!state.project)||state.page==='platforms'||state.page==='sources')await loadDashboard();
 }
 async function loadReview(task=state.task, reset=false){
   const course=offering(), tasks=reviewTasks(), sections=course?.sections||[];
@@ -134,9 +294,12 @@ async function navigate(page, {course=0,project=0,gradeSection=0}={}){
   if(course) state.offering=course;
   if(gradeSection) state.gradeSection=gradeSection;
   state.project=project;
+  if(isGradePage(page)&&state.archiveSection&&sectionBy(state.archiveSection)?.offer.id===state.offering)state.gradeSection=state.archiveSection;
   if(page==='home'&&project){await api('material-prepare',{project:sectionBy(project).project_id});await reload();}
-  if((nav[page]||isReviewPage(page)||isGradePage(page)) && location.hash.slice(1)!==page) history.replaceState(null,'',`#${page}`);
-  if(page==='platforms'){await loadPlatforms();return;}
+  if(location.hash.slice(1)!==page) history.replaceState(null,'',`#${page}`);
+  if((page==='home'&&!project)||page==='platforms'||page==='sources')await loadDashboard();
+  if(page==='platforms'){draw();await loadPlatforms();return;}
+  if(Object.hasOwn(archivePages,page)||page==='generation')await loadArchive();
   if(isReviewPage(page)) await loadReview(state.task,true);
   if(isGradePage(page)){
     await reload();
@@ -147,21 +310,17 @@ async function navigate(page, {course=0,project=0,gradeSection=0}={}){
 }
 function draw(){
   const navButton=(key,label,glyph,active=state.page===key,parent=false)=>`<button type="button" data-action="navigate" data-page="${key}" class="${active?'active':''}" ${state.page===key&&!parent?'aria-current="page"':''} title="${label}" aria-label="${label}">${glyph?icon(glyph):''}<span>${label}</span></button>`;
-  const groups={review:[reviewPages,['review','file']],grades:[gradePages,['calendar','check','file']],
-    academic:[academicPages,['file','check']]};
-  const navigation=Object.entries(nav).map(([key,[label,glyph]])=>{
-    if(!groups[key]) return navButton(key,key==='settings'&&appSettings?.release?.newer?label+' · 有更新':label,glyph);
-    const [children,glyphs]=groups[key];
-    const items=Object.entries(children);
-    return navButton(items[0][0],label,glyph,Object.hasOwn(children,state.page),true)+
-      `<div class="nav-sub" aria-label="${label}分类">${items.map(([id,name],i)=>navButton(id,name,glyphs[i])).join('')}</div>`;
-  }).join('');
-  $('#sidebar').innerHTML=`<div class="brand"><span class="logo">${icon('logo')}</span><div class="brand-info"><strong>华珠教师归档工作台</strong><small>${safe(appSettings?.version?'V'+appSettings.version:'本地版')}</small></div></div><nav class="nav" aria-label="主要导航">${navigation}</nav><div class="sidebar-foot"><span class="online"></span><span>本地运行 · 数据已连接</span></div>`;
+  const groups={review:reviewPages,grades:gradePages,generation:generationPages,acceptance:archivePages,
+    platforms:{platforms:'资料与同步',sources:'本地资料'}};
+  const active=Object.keys(groups).find(key=>Object.hasOwn(groups[key],state.page))||state.page;
+  const navigation=Object.entries(nav).map(([key,[label]])=>navButton(
+    groups[key]?Object.keys(groups[key])[0]:key,label,'',key===active)).join('');
+  $('#sidebar').innerHTML=`<div class="brand"><img class="logo" src="/brand.png" alt=""><div class="brand-info"><strong>华珠教师归档助手</strong><small>${safe(appSettings?.version?'V'+appSettings.version:'本地版')}</small></div></div><nav class="nav" aria-label="主要导航">${navigation}</nav>${navButton('settings',appSettings?.release?.newer?'设置 · 有更新':'设置','')}`;
   const terms=[...new Set(state.overview.offerings.map(o=>o.term))];
-  const pageLabel=isReviewPage(state.page)?`作品评阅 / ${reviewPages[state.page]}`:isGradeSubpage(state.page)?`成绩计算 / ${gradePages[state.page]}`:isAcademicPage(state.page)?`教务系统 / ${academicPages[state.page]}`:nav[state.page][0];
-  $('#topbar').innerHTML=`<div class="crumb"><span>工作台</span>${icon('chevron')}<strong>${pageLabel}${state.project?' / 归档详情':''}</strong></div>${terms.length?`<label class="top-term">${icon('calendar')}<select id="term" aria-label="切换学期">${terms.map(term=>option(term,term,state.term)).join('')}</select></label>`:''}`;
+  const sub=groups[active]?Object.entries(groups[active]).map(([key,label])=>navButton(key,label,'')).join(''):'';
+  $('#topbar').innerHTML=`<div class="subnav">${sub||`<strong>${nav[active]?.[0]||'设置'}${state.project?' / 归档详情':''}</strong>`}</div>${terms.length?`<label class="top-term">${icon('calendar')}<select id="term" aria-label="切换学期">${terms.map(term=>option(term,term,state.term)).join('')}</select></label>`:''}`;
   main.className=state.page==='review-final'?'review-page':'';
-  const pages={home:state.project?projectPage:homePage,courses:coursesPage,sources:sourcesPage,platforms:platformsPage,settings:settingsPage,
+  const pages={generation:generationPage,acceptance:acceptancePage,templates:templatePage,home:state.project?projectPage:homePage,courses:coursesPage,sources:sourcesPage,platforms:platformsPage,settings:settingsPage,
     'academic-entry':academicPage,'academic-quality':academicQualityPage,
     'review-final':reviewPage,'review-assignments':assignmentsPage};
   main.innerHTML=isGradeSubpage(state.page)?gradesPage():pages[state.page]();
@@ -179,14 +338,22 @@ function progress(section){
   return `<div class="progress" title="${section.present} 项已有文件，${section.completed} 项已完成或已归档"><div class="progress-bar" aria-hidden="true"><span style="width:${value}%"></span></div><span>${section.completed}/${section.required}</span></div>`;
 }
 function homePage(){
-  const courses=termOfferings();
-  const allSections=courses.flatMap(course=>course.sections.map(s=>({...s,course})));
-  const sections=allSections.filter(s=>s.project_id);
-  const metrics=[['课程',courses.length,'courses',''],['教学班',allSections.length,'people','slate'],['归档项目',sections.length,'folder','orange'],['已评阅学生',allSections.reduce((sum,s)=>sum+s.graded,0),'check','green']];
-  return title('学期归档工作台','按教学班查看材料、管理归档进度和进入作品评阅。',btn('打开归档总目录','open-archive',{glyph:'folder'})+btn('更改归档位置','archive-location')+btn('导入学期课表','schedule',{className:'primary',glyph:'upload'}),state.term?`${icon('calendar')}${safe(state.term)}`:'')+
-    `<div class="cards">${metrics.map(([name,value,glyph,color])=>`<div class="metric"><span class="metric-icon ${color}">${icon(glyph)}</span><div><span>${name}</span><strong>${value}</strong></div></div>`).join('')}</div>`+
-    `<p class="archive-path subtle">归档总目录 <span>${safe(state.overview.directory)}</span></p><section class="panel">${header('教学班归档项目',`${sections.length} 个归档项目`,`<div class="actions">${btn('新增','project-add',{className:'small primary',glyph:'plus'})}${btn('删除','project-remove',{className:'small',glyph:'trash',data:sections.length?'':'disabled'})}</div>`)}`+
-    (sections.length?`<div class="table-wrap"><table><thead><tr><th>课程</th><th>教学班</th><th>学生名单</th><th>正式归档</th><th>项目状态</th><th>操作</th></tr></thead><tbody>${sections.map(s=>`<tr data-filter="${safe(`${s.course.name} ${s.code} ${s.name}`)}"><td><span class="row-title">${safe(s.course.name)}</span><span class="row-sub">${safe(s.course.code)} · ${safe(s.course.assessment || '待补充')}</span></td><td><span class="row-title">${safe(s.code)}</span><span class="row-sub">${safe(s.name)}</span></td><td class="nobr">${s.enrolled}${s.expected===null?'':` / ${s.expected}`}${s.enrolled&&s.expected!==null&&s.enrolled!==s.expected?'<span class="row-sub">待核对</span>':''}</td><td>${s.project_id?progress(s):'—'}</td><td>${s.project_id ? tag(s.required>0 && s.completed===s.required?'已完成':'进行中',s.required>0 && s.completed===s.required?'good':'info'):tag('待创建','warn')}</td><td><div class="actions">${btn(s.project_id?'查看详情':'创建项目',s.project_id?'project-view':'project-create',{className:'small',data:`data-id="${s.id}"`})}${s.project_id?btn('打开文件位置','open-project',{className:'small',glyph:'folder',data:`data-project="${s.project_id}"`}):''}</div></td></tr>`).join('')}</tbody></table></div>`:empty('暂无归档项目，点击右上角“新增”创建。'))+'</section>';
+  const sections=archiveSections();
+  const stages=['资料准备','课程管理','作品评阅','成绩计算','资料生成','归档验收'];
+  const routes=['platforms','courses','review-final','grade-attendance','generation','acceptance'];
+  const body=sections.map(s=>{
+    const progress=dashboard[s.id];
+    const nodes=routes.map((page,i)=>{
+      const status=progress?.stages[i]||'待处理';
+      return `<td><button type="button" class="workflow-node" data-action="workflow" data-id="${s.id}" data-page="${page}" aria-label="${stages[i]} ${status}">${tag(status,{'已完成':'good','存在异常':'warn','进行中':'info'}[status]||'')}</button></td>`;
+    }).join('');
+    return `<tr><td><strong>${safe(s.offer.name)}</strong><span class="row-sub">${safe(s.code+' · '+s.name)}</span></td>${nodes}
+      <td>${progress?.error?tag(progress.error,'warn'):`${progress?.completed||0}/${progress?.required||11} 项`}</td>
+      <td>${btn(s.project_id?'归档详情':'创建项目',s.project_id?'project-view':'project-create',{className:'small',data:`data-id="${s.id}"`})}</td></tr>`;
+  }).join('');
+  return title('归档工作台','',btn('导入学期课表','schedule')+btn('新增项目','project-add',{className:'primary'})+btn('删除项目','project-remove',{data:sections.some(s=>s.project_id)?'':'disabled'}))+
+    `<section class="panel"><div class="table-wrap"><table class="matrix"><thead><tr><th>课程与教学班</th>${stages.map(stage=>`<th>${stage}</th>`).join('')}<th>材料进度</th><th>项目</th></tr></thead><tbody>${body}</tbody></table></div>${body?'':empty('请先导入学期课表。')}</section>
+    <div class="actions">${btn('打开归档总目录','open-archive')}${btn('更改归档位置','archive-location')}<span class="subtle">${safe(state.overview.directory)}</span></div>`;
 }
 function projectAddDialog(courseId=offering()?.id){
   const courses=termOfferings(),course=courses.find(c=>c.id===Number(courseId))||courses[0];
@@ -223,9 +390,9 @@ function archiveLocationDialog(){
 function projectPage(){
   const s=sectionBy(state.project);
   if(!s) return homePage();
-  return title(s.name,`${s.offer.name} · 教学班 ${s.code}`,btn('返回工作台','home')+btn('评阅本班','review-section',{glyph:'review',data:`data-id="${s.id}"`})+btn('计算成绩','grade-section',{glyph:'check',data:`data-id="${s.id}"`})+btn('打开文件位置','open-project',{className:'primary',glyph:'folder',data:`data-project="${s.project_id}"`}),`${icon('folder')}班级归档`)+
+  return title(s.name,`${s.offer.name} · 教学班 ${s.code}`,btn('返回工作台','home')+btn('归档验收','workflow',{data:`data-id="${s.id}" data-page="acceptance"`})+btn('评阅本班' ,'review-section',{glyph:'review',data:`data-id="${s.id}"`})+btn('计算成绩','grade-section',{glyph:'check',data:`data-id="${s.id}"`})+btn('打开文件位置','open-project',{className:'primary',glyph:'folder',data:`data-project="${s.project_id}"`}),`${icon('folder')}班级归档`)+
     `<div class="panel"><div class="panel-body details-grid"><div><span>正式归档</span>${progress(s)}</div><div><span>已有文件的材料</span><b>${s.present} 项</b></div><div><span>名单核对</span><b>${s.enrolled}${s.expected===null?'':` / ${s.expected}`} 人</b></div><div><span>期末已评分</span><b>${s.graded} 人</b></div></div></div>`+
-    `<section class="panel">${header('正式归档材料','点击当前文件在 Office/WPS 中编辑，保存后刷新进度并确认材料状态。',btn('刷新进度','refresh-project',{className:'small'}))}<div class="table-wrap"><table><thead><tr><th>材料名称</th><th>当前文件</th><th>状态</th><th>操作</th></tr></thead><tbody>${s.materials.map(item=>materialRow(s,item)).join('')}</tbody></table></div></section><p class="subtle" title="${safe(s.directory)}">${safe(s.directory)}</p>`;
+    `<section class="panel">${header('原项目材料','点击当前文件在 Office/WPS 中编辑，保存后刷新进度并确认材料状态。',btn('刷新进度','refresh-project',{className:'small'}))}<div class="table-wrap"><table><thead><tr><th>材料名称</th><th>当前文件</th><th>状态</th><th>操作</th></tr></thead><tbody>${s.materials.map(item=>materialRow(s,item)).join('')}</tbody></table></div></section><p class="subtle" title="${safe(s.directory)}">${safe(s.directory)}</p>`;
 }
 function materialRow(section,item){
   const data=`data-project="${section.project_id}" data-id="${item.number}"`;
@@ -301,8 +468,9 @@ async function loadPlatforms(){
   try{
     const result=await api('platforms');
     if(state.page==='platforms'){
+      const changed=JSON.stringify(platformData)!==JSON.stringify(result);
       platformData=result;
-      if(!dialog.open) draw();
+      if(changed&&!dialog.open) draw();
     }
   }catch(error){message(error.message,true);}
   finally{
@@ -311,7 +479,7 @@ async function loadPlatforms(){
   }
 }
 function platformsPage(){
-  const intro=title('平台同步','登录教学平台，按学期、课程和教学班导出原始资料。');
+  const intro=title('资料准备','',btn('导入课表','schedule')+btn('登记本地资料','source'))+preparationTable();
   if(!platformData) return intro+empty('正在读取平台连接…');
   const actions={connect:'连接平台',relogin:'重新登录',inspect:'读取当前页面', 'confirm-login':'我已完成登录',disconnect:'断开连接',...Object.assign({},...Object.values(platformData.exports||{}))};
   return intro+`<div class="callout small">首次使用先连接平台，在浏览器中完成登录及验证，再点击「我已完成登录」。选择下方导出项目后，系统自动操作并保存原始文件。下载结果可在本页领取，再通过原有导入入口预览核对。</div>
@@ -373,7 +541,7 @@ function coursesPage(){
   const weight=(value)=>value===null||value===undefined?'待确认':`${natural(value)}%`;
   return title('课程管理','维护教学班、学生名单、考核方案和评分标准。',btn('导入课表','schedule',{glyph:'upload'}))+
     `<div class="course-layout"><section class="panel">${header('本学期课程')}<div>${courses.map(o=>`<button class="list-button ${o.id===course.id?'active':''}" data-action="choose-course" data-id="${o.id}"><span><strong>${safe(o.name)}</strong><small>${safe(o.code)} · ${o.sections.length} 个教学班</small></span>${icon('chevron')}</button>`).join('')}</div></section><div>`+
-    `<section class="panel">${header(course.name,`${course.code} · ${[course.teacher,course.department,course.assessment].filter(Boolean).join(' · ')}`,`<div class="actions">${btn('批量填写班级材料','material-batch',{className:'small',glyph:'file',data:`data-id="${course.id}"`})}${btn('去评阅','review-course',{className:'small',glyph:'review',data:`data-id="${course.id}"`})}</div>`)}<div class="table-wrap"><table><thead><tr><th>教学班</th><th>实际 / 课表</th><th>操作</th></tr></thead><tbody>${course.sections.map(s=>`<tr><td><span class="row-title">${safe(s.code)}</span><span class="row-sub">${safe(s.name)}</span></td><td>${s.enrolled} / ${s.expected??'—'}${s.expected!==null && s.enrolled!==s.expected?'<span class="row-sub">待核对</span>':''}</td><td><div class="actions">${btn('管理名单','roster-show',{className:'small',data:`data-id="${s.id}"`})}${btn('覆盖导入','roster',{className:'small',data:`data-id="${s.id}"`})}${btn('计算成绩','grade-section',{className:'small',data:`data-id="${s.id}"`})}</div></td></tr>`).join('')}</tbody></table></div></section>`+
+    `<section class="panel">${header(course.name,`${course.code} · ${[course.teacher,course.department,course.assessment].filter(Boolean).join(' · ')}`,`<div class="actions">${btn('批量填写班级材料','material-batch',{className:'small',glyph:'file',data:`data-id="${course.id}"`})}${btn('去评阅','review-course',{className:'small',glyph:'review',data:`data-id="${course.id}"`})}</div>`)}<div class="table-wrap"><table><thead><tr><th>教学班</th><th>实际 / 课表</th><th>操作</th></tr></thead><tbody>${course.sections.map(s=>`<tr><td><span class="row-title">${safe(s.code)}</span><span class="row-sub">${safe(s.name)}</span></td><td>${s.enrolled} / ${s.expected??'—'}${s.rosterCheckedAt?'<span class="row-sub">核对通过</span>':s.expected!==null && s.enrolled!==s.expected?'<span class="row-sub">待核对</span>':''}</td><td><div class="actions">${btn('管理名单','roster-show',{className:'small',data:`data-id="${s.id}"`})}${btn('覆盖导入','roster',{className:'small',data:`data-id="${s.id}"`})}${btn('计算成绩','grade-section',{className:'small',data:`data-id="${s.id}"`})}</div></td></tr>`).join('')}</tbody></table></div></section>`+
     `<section class="panel">${header('课程考核方案',plan.method || '待设置考核方式',btn('编辑方案','plan',{className:'small'}))}<div class="panel-body"><div class="details-grid"><div><span>过程成绩</span><b>${weight(plan.process)}</b></div><div><span>期末成绩</span><b>${weight(plan.final)}</b></div><div><span>考勤 / 作业 / 课堂表现</span><b>${[plan.attendance,plan.assignments,plan.participation].map(weight).join(' / ')}</b></div><div><span>方案依据</span><b>${course.plan_source?'已登记':'—'}</b></div></div>${plan.notes?`<p class="subtle section-gap">${safe(plan.notes)}</p>`:''}</div></section>`+
     `<section class="panel">${header('考核任务与评分标准','平时作业和期末作品分别保存规则和成绩。',`<div class="actions">${btn('新建任务','task-edit',{className:'small',glyph:'plus'})}</div>`)}${course.tasks.length?`<div class="table-wrap"><table><thead><tr><th>任务</th><th>评分方式</th><th>操作</th></tr></thead><tbody>${course.tasks.map(t=>`<tr><td><span class="row-title">${safe(t.title)}</span><span class="row-sub">${safe(t.kind)}${t.document_name?` · ${safe(t.document_name)}`:''}</span></td><td>${safe(t.mode)}<span class="row-sub">${t.rubric.levels.length} 个等级 · ${t.rubric.dimensions.length} 个维度</span>${t.kind==='期末作品'?`<span class="row-sub">${[t.rubric.film&&'已设置成片标准',t.rubric.report&&'已设置报告标准'].filter(Boolean).join(' · ')||'可设置成片和报告标准'}</span>`:''} </td><td><div class="actions">${btn('编辑评分标准','task-edit',{className:'small',data:`data-id="${t.id}"`})}${btn(t.kind==='平时作业'?'查看点评表':'前往评阅','task-review',{className:'small',data:`data-id="${t.id}"`})}</div></td></tr>`).join('')}</tbody></table></div>`:empty('暂无考核任务。')}</section></div></div>`;
 }
@@ -392,6 +560,10 @@ async function loadGrades(){
   try{
     const route=`grades/${state.gradeSection}`;
     const data=page==='academic-quality'?{quality:await api(`${route}/quality`)}:await api(route);
+    if(page==='grade-entry'){
+      state.archiveSection=state.gradeSection;
+      dashboard[state.gradeSection]=await api('archive-workflow',{section:state.gradeSection});
+    }
     if(revision===state.gradeRevision && state.page===page) state.gradebook=data;
   }catch(error){
     if(revision===state.gradeRevision && state.page===page) state.gradebook={error:error.message};
@@ -407,7 +579,7 @@ function gradesScope(){
     <label class="label"><span>课程</span><select id="grade-course">${termOfferings().map(c=>option(c.id,c.name,course.id)).join('')}</select></label>
     <label class="label"><span>教学班</span><select id="grade-section">${sections.map(s=>option(s.id,`${s.code} · ${s.name}`,state.gradeSection)).join('')}</select></label>
     ${section?`<div class="grade-roster"><span>课程名单 ${people} 人${expected==null?'':` / 课表 ${expected} 人`}</span>
-      ${expected!=null&&people!==expected?tag('名单待核对','warn'):''}</div>`:''}
+      ${section.rosterCheckedAt?tag('名单核对通过','good'):expected!=null&&people!==expected?tag('名单待核对','warn'):''}</div>`:''}
     </div></section>`;
 }
 function gradeTablePending(){
@@ -537,7 +709,10 @@ function gradesPage(){
     btn('导入学习通考勤记录','attendance-upload',{className:'primary',glyph:'upload',data:state.gradeSection?'':'disabled'})+
     btn('设置考勤规则','attendance-rule',{data:book?.attendanceRule?'':'disabled'})+
     btn('导出上课点名册','export-grades',{glyph:'file',data:`data-kind="attendance" ${book?.rows?.length?'':'disabled'}`}):'';
-  const page=title(gradePages[state.page],hint,actions)+gradesScope();
+  const status=dashboard[state.gradeSection]?.grade;
+  const confirmAction=state.page==='grade-entry'&&status?btn(status.confirmed?'成绩已确认':'确认当前成绩','archive-grade-confirm',
+    {data:status.confirmed||status.missing||!status.count?'disabled':''}):'';
+  const page=title(gradePages[state.page],hint,actions+confirmAction)+gradesScope();
   const pending=gradeTablePending();
   if(pending!==null) return page+pending;
   if(state.page==='grade-attendance') return page+attendancePanel();
@@ -616,6 +791,7 @@ function entryPanel(){
 function academicPage(){
   const portal=state.overview.academicPortal;
   const page=title('成绩录入粘贴','核对粘贴表后，打开学校教务系统录入。',
+    btn('生成成绩登记册 Excel','archive-generate',{data:'data-kind="register"'})+
     btn('返回成绩计算','navigate',{data:'data-page="grade-entry"'})+btn(portal?'修改教务网址':'设置教务网址','academic-portal')+
     (portal?`<a class="button primary" href="${safe(portal)}" target="_blank" rel="noopener noreferrer">打开教务系统</a>`:''))
     +gradesScope();
@@ -624,9 +800,9 @@ function academicPage(){
 }
 function academicQualityPage(){
   const pending=gradeTablePending();
-  const page=title('课程考核质量分析','按当前教学班的汇总成绩自动生成。',
+  const page=title('课程质量考核分析表','按当前教学班的汇总成绩自动生成。',
     state.gradebook?.quality?btn('编辑分析表','edit-quality')+
-      btn('导出 PDF','export-quality',{className:'primary',glyph:'file'}):'')+gradesScope();
+      btn('导出 Word','export-quality',{className:'primary',glyph:'file'}):'')+gradesScope();
   return page+(pending??`<div class="quality-preview">${state.gradebook.quality.html}</div>`);
 }
 let qualityEdit;
@@ -650,7 +826,7 @@ async function automaticUpdateNotice(){
 }
 function sourcesPage(){
   const sources=state.overview.sources;
-  return title('资料与模板','查看课表、学习通数据、作品目录、考核试卷和学校模板的本地来源。',btn('登记本地资料','source',{className:'primary',glyph:'plus'}))+
+  return title('本地资料','',btn('登记本地资料','source',{className:'primary',glyph:'plus'}))+
     `<section class="panel">${header('已登记资料',`${sources.length} 条来源`)}${sources.length?`<div class="table-wrap"><table><thead><tr><th>文件或目录</th><th>类型</th><th>使用范围</th><th>查看</th></tr></thead><tbody>${sources.map(s=>`<tr><td><span class="row-title">${safe(s.label)}</span><span class="row-sub clip" title="${safe(s.path)}">${safe(s.path)}</span></td><td>${tag(s.kind)}</td><td>${safe(s.section_id?sectionBy(s.section_id)?.code:state.overview.offerings.find(o=>o.id===s.offering_id)?.name||'公共资料')}</td><td>${/\.(pdf|docx?|png|jpe?g|webp)$/i.test(s.label)?btn('预览','source-preview',{className:'small',data:`data-id="${s.id}"`}):''}</td></tr>`).join('')}</tbody></table></div>`:empty('暂无资料。')}</section>`;
 }
 function reviewContext(){
@@ -893,9 +1069,7 @@ function reviewPage(){
   const studentRow=(s,g=0)=>`<button class="list-button ${g?'indent':''} ${student?.id===s.id?'active':''}" data-action="select-student" data-id="${s.id}" data-group="${g}"><span><strong>${safe(s.name)}</strong></span>${graded.has(s.id)?tag('已评','good'):''}</button>`;
   const filtered=s=>s&&(!state.section||s.section_id===state.section);
   const groups=data.groups.filter(g=>!state.section||g.section_id===state.section||g.members.some(m=>filtered(byId.get(m.enrollment_id))));
-  const formalSections=new Set(data.students.filter(s=>s.formalRoster).map(s=>s.section_id));
-  const visibleStudent=s=>filtered(s)&&(memberIds.has(s.id)||s.formalRoster||!formalSections.has(s.section_id));
-  const independent=data.students.filter(s=>!memberIds.has(s.id)&&visibleStudent(s));
+  const independent=data.students.filter(s=>!memberIds.has(s.id)&&filtered(s));
   const reviewFile=files.find(f=>f.id===state.file) || (student&&files.find(f=>f.enrollment_id===student.id)) || files.find(f=>f.kind==='视频') || files[0];
   const selectedCount=group?group.members.filter(m=>graded.has(m.enrollment_id)).length:0;
   const contextLabel=student?`${student.name} · ${student.section_code}`:group?.label||'';
@@ -905,14 +1079,14 @@ function reviewPage(){
     const {duration,width,height}=reviewFile.metadata;
     previewDetail=[duration?`${Math.floor(duration/60)} 分 ${Math.floor(duration%60)} 秒`:'',width&&height?`${width} × ${height}`:''].filter(Boolean).join(' · ');
   }
-  return config+tools+`<div class="review-grid unified-review">`+`<section class="panel">${header('小组与学生',`${groups.length} 组 · ${data.students.filter(visibleStudent).length} 人`)}<div class="queue">${groups.map(g=>{
+  return config+tools+`<div class="review-grid unified-review">`+`<section class="panel">${header('小组与学生',`${groups.length} 组 · ${data.students.filter(filtered).length} 人`)}<div class="queue">${groups.map(g=>{
     const members=g.members.map(m=>byId.get(m.enrollment_id)).filter(filtered);
     const selected=group?.id===g.id;
 
     return `<button class="list-button ${selected&&!student?'active':''}" data-action="select-group" data-id="${g.id}"><span><strong>${safe(g.label)}</strong></span>${icon('chevron')}</button>${selected?members.map(s=>studentRow(s,g.id)).join(''):''}`;
   }).join('')}${independent.length?`<details ${group?'':'open'}><summary class="queue-label">${groups.length?'未分组学生':'学生名单'} · ${independent.length} 人</summary>${independent.map(s=>studentRow(s)).join('')}</details>`:''}${!groups.length&&!independent.length?empty('请先导入学生名单或扫描作品。'):''}</div></section>`+
     (groupFilm?groupFilmView(group):`<section class="panel">${header('作品预览',contextLabel||'从左侧选择小组或学生')}${reviewFile?`<div class="preview-toolbar"><select id="preview-file" aria-label="选择预览文件">${files.map(f=>option(f.id,`${f.enrollment_id?'个人':f.group_id?'小组':'作品'} · ${f.name}`,reviewFile.id)).join('')}</select>${btn('打开原件位置','work-open-location',{className:'small',data:`data-id="${reviewFile.id}"`})}</div><div class="preview">${mediaView(reviewFile)}</div><div class="preview-info">${[reviewFile.kind,reviewFile.match,previewDetail].filter(Boolean).map(safe).join(' · ')}${mediaFlags.length?`<div class="section-gap">${mediaFlags.map(flag=>tag(flag,'warn')).join(' ')}</div>`:''}</div>`:`<div class="preview"><div class="big-empty">${icon('file')}<p>${student?'暂无关联作品，请检查文件匹配。':group?'此组暂无可预览文件。':'选择小组或学生后查看作品。'}</p></div></div>`}</section>`+
-    `<section class="panel score-panel">${header(scoreTitle,group?`${selectedCount} / ${group.members.length} 人已评分`:'',reportButtons)}<div class="panel-body">${filmResult?`<div class="callout small">小组成片计分 ${filmResult.total} / ${filmResult.rubric.max}${filmResult.final?`<p>${safe(filmResult.final)}</p>`:''}</div>`:''}${scoreBody}</div></section>`)+`</div><div class="form-actions">${btn('导出期末作品点评表','export-appraisals',{className:'primary'})}</div>`;
+    `<section class="panel score-panel">${header(scoreTitle,group?`${selectedCount} / ${group.members.length} 人已评分`:'',reportButtons)}<div class="panel-body">${filmResult?`<div class="callout small">小组成片计分 ${filmResult.total} / ${filmResult.rubric.max}${filmResult.final?`<p>${safe(filmResult.final)}</p>`:''}</div>`:''}${scoreBody}</div></section>`)+`</div><div class="form-actions">${btn('导出期末作业点评表','export-appraisals',{className:'primary'})}</div>`;
 }
 function reportScoringContext(ctx){
   const {data,student}=ctx;
@@ -1325,13 +1499,13 @@ function assignmentPayload(phase){
   return {...assignmentDraft,simple:true,phase};
 }
 function exportAppraisals(section){
-  const name=`${reviewPages[state.page]}点评表`;
+  const name=state.page==='review-final'?'期末作业点评表':'平时作业点评表';
   if(state.page==='review-assignments'){
     if(state.assignmentSaving || assignmentChangeCount()) throw new Error('请先保存修改，再导出点评表。');
-    return downloadArtifact(`/api/assignments/summary.xlsx?section=${section}`,name+'.xlsx');
+    return generateMaterial(section,'assignment',0,true);
   }
   if(state.draft?.dirty) throw new Error('请先保存当前评分，再导出点评表。');
-  if(section) return downloadArtifact(`/api/review/appraisals?task=${state.task}&section=${section}`,name+'.xlsx');
+  if(section) return generateMaterial(section,'appraisal',state.task,true);
   return showDialog(`导出${name}`,form('export-appraisals',select('section','教学班',reviewSectionOptions()),'下载 Excel'));
 }
 let folderGroupDraft=null;
@@ -1407,9 +1581,15 @@ function reviewClassGroups(){
   return state.review.groups.filter(g=>(g.section_id===state.section||(!g.section_id&&g.members.length))&&
     g.members.every(m=>students.get(m.enrollment_id)===state.section));
 }
+function classWorkFiles(){
+  const data=state.review;
+  const students=new Set(data.students.filter(s=>s.section_id===state.section).map(s=>s.id));
+  const groups=new Set(reviewClassGroups().map(g=>g.id));
+  return data.files.filter(f=>f.enrollment_id?students.has(f.enrollment_id):!f.group_id||groups.has(f.group_id));
+}
 function filesDialog(filter='all'){
   const data=state.review;
-  const rows=data.files.filter(f=>filter==='all'||(filter==='pending'&&isPending(f))||(filter==='issues'&&fileFlags(f).length));
+  const rows=classWorkFiles().filter(f=>filter==='all'||(filter==='pending'&&isPending(f))||(filter==='issues'&&fileFlags(f).length));
   showDialog('匹配文件',`<div class="actions match-sources">${workSelectionSources()}${btn('核对已有作品','work-audit')}</div>
   <div class="toolbar"><label class="label"><span>文件范围</span><select id="file-filter">${[['pending','待匹配'],['issues','技术或重复提示'],['all','全部文件']].map(([v,l])=>option(v,l,filter)).join('')}</select></label><span class="count">${rows.length} 个文件</span></div><div class="table-wrap section-gap"><table><thead><tr><th>文件</th><th>当前关联</th><th>操作</th></tr></thead><tbody>${rows.map(f=>`<tr><td><span class="row-title">${safe(f.name)}</span><span class="row-sub">${safe(f.kind)}${f.available?'':' · 原件不可用'}</span></td><td>${safe(data.students.find(s=>s.id===f.enrollment_id)?.name || data.groups.find(g=>g.id===f.group_id)?.label || '—')}<span class="row-sub">${safe(f.match)}</span></td><td>${btn('编辑关联','file-match',{className:'small',data:`data-id="${f.id}"`})}</td></tr>`).join('')}</tbody></table></div>${rows.length?'':empty('当前范围内没有文件。')}`,true);
 }
@@ -1652,9 +1832,28 @@ function editGrade(input){
   $('#grade-edit-status').textContent=state.gradeEdits.size?`${state.gradeEdits.size} 项已修改，保存后更新成绩。`:'';
   $('button[type="submit"]', input.form).disabled=!state.gradeEdits.size;
 }
+async function generateMaterial(section,kind,task=0,download=false,extra={}){
+  if(!section)throw new Error('请先选择教学班。');
+  if(state.gradeSaving||state.gradeEdits.size)throw new Error('请先保存成绩修改。');
+  const result=await api('archive-generate',{section,kind,task,...extra});
+  if(download)await downloadArtifact(`/api/archive-generated/${result.download}`,kind==='quality'?'质量分析.docx':'登记表.xlsx');
+  if(state.page==='generation'){await reload();await loadArchive();draw();}
+  message('已保存中间材料，请在归档验收中核对。');
+}
+async function processDialog(section,download=false,chosen=null){
+  const library=await api('archive-templates',{});
+  const files=library.filter(t=>typeof t.id==='number'&&t.file_name.endsWith('.xlsx'));
+  const preferred=chosen??files.find(t=>t.name.includes('过程性考核'))?.id;
+  const options=option('','本地选择或使用已登记模板')+files.map(t=>option(t.id,t.number+' · '+t.name+' · '+t.version,preferred)).join('');
+  const formData=`<input type="hidden" name="section" value="${section}"><input type="hidden" name="download" value="${download?'1':'0'}">`;
+  showDialog('过程性考核成绩登记表',form('archive-process-preview',formData+
+    select('template','模板库',options)+pathField('path','本地原模板（选择后优先使用）')+
+    '<p class="subtle">选择原始 Excel 模板。自动填写空白表头并按正式名册补足学生行。核对表头和名单后填入成绩。</p>','预览班级名单'));
+}
 async function downloadGrades(kind){
   if(state.gradeSaving || state.gradeEdits.size) throw new Error('请先保存成绩修改，再导出登记表。');
-  return downloadArtifact(`/api/grades/${state.gradeSection}/${kind}`,'成绩登记表.xlsx');
+  if(kind==='process')return processDialog(state.gradeSection,true);
+  return generateMaterial(state.gradeSection,kind,0,true);
 }
 async function downloadArtifact(path,fallback){
   const response=await fetch(path);
@@ -1685,7 +1884,7 @@ async function handleButton(button){
   if(workSelectionBusy) return message('正在读取或保存作品，请稍候');
   if(coverBusy&&(action==='close'||action.startsWith('cover-copy'))) return message('正在处理材料，请稍候');
   if(materialBatchSaving&&(action.startsWith('material-')||action==='close')) return message('正在生成文件，请稍候');
-  if(['navigate','home','courses','review-course','review-section','task-review','select-group','select-student','grade-section','grade-review','grade-assignment-review'].includes(action)&&!(await flushReviewScore()&&leaveDraft())) return;
+  if(['workflow','navigate','home','courses','review-course','review-section','task-review','select-group','select-student','grade-section','grade-review','grade-assignment-review'].includes(action)&&!(await flushReviewScore()&&leaveDraft())) return;
   if(['plan','roster','attendance-rule','attendance-upload'].includes(action) && (state.gradeSaving || state.gradeEdits.size)) {
     throw new Error('请先保存成绩修改。');
   }
@@ -1752,16 +1951,62 @@ async function handleButton(button){
         '<p class="subtle">密码和验证码在平台浏览器中填写。入口地址保存时去掉临时参数。</p>'));
     }
 
-    case 'navigate': return navigate(page);
+    case 'archive-template-add': case 'archive-rule': case 'archive-review': case 'archive-link': case 'archive-print': case 'archive-publish':
+      return archiveDialog(button);
+    case 'archive-template-edit':return editTemplate(id);
+    case 'archive-template-delete':
+      if(!confirm('确认删除此模板？未使用的库内副本将彻底删除，已使用的历史副本和原始文件会保留。'))return;
+      templateLibrary=await api(action,{template:id,confirmed:true});draw();return message('已删除');
+    case 'archive-process-select':return processDialog(state.archiveSection,false,id);
+    case 'archive-template-preview':return api(action,{template:id});
+    case 'archive-template-generate':
+      await api('archive-generate',{section:state.archiveSection,kind:'template',template:id});
+      await loadArchive();draw();return message('已保存中间材料，请在归档验收中核对。');
+    case 'archive-preview':return api(action,{section:state.archiveSection,path:button.dataset.path});
+    case 'archive-open':return api(action,{section:state.archiveSection,version:number,filename:button.dataset.filename});
+    case 'archive-unlink': {
+      const file=archiveReport.rows[number-1].files[+button.dataset.index];
+      if(!confirm('取消关联 '+file.name+'？原文件会保留。'))return;
+      await api(action,{section:state.archiveSection,number:id,path:file.path,current:file.current});
+      await loadArchive();return draw();
+    }
+    case 'archive-generate': {
+      const kind=button.dataset.kind;
+      const section=isGradePage(state.page)?state.gradeSection:state.archiveSection;
+      if(kind==='process')return processDialog(section);
+      const task=Number(button.closest('tr')?.querySelector('select')?.value)||number;
+      return generateMaterial(section,kind,task);
+    }
+    case 'archive-grade-confirm': {
+      const check=dashboard[state.archiveSection].grade;
+      if(state.gradeSaving||state.gradeEdits.size)throw new Error('请先保存成绩修改。');
+      if(!confirm('确认当前教学班的成绩已核对？'+(check.warnings.length?'\n'+check.warnings.join('、'):'')))return;
+      await api(action,{section:state.archiveSection,checksum:dashboard[state.archiveSection].grade.checksum});
+      if(state.page==='grade-entry'){await loadGrades();return;}
+      await loadArchive();return draw();
+    }
+    case 'archive-new-project':
+      await api('project',{section:state.archiveSection});await reload();await loadArchive();return draw();
+    case 'workflow': {
+      const section=sectionBy(number);
+      state.archiveSection=state.section=state.gradeSection=number;
+      state.task=0;
+      return navigate(page,{course:section.offer.id,gradeSection:number});
+    }
+    case 'navigate':
+      if(['generation','acceptance'].includes(page)&&isGradePage(state.page))state.archiveSection=state.gradeSection;
+      if(['generation','acceptance'].includes(page)&&isReviewPage(state.page)&&state.section)state.archiveSection=state.section;
+      return navigate(page);
     case 'home': return navigate('home');
     case 'courses': return navigate('courses');
     case 'grade-section': {
       const section=sectionBy(number);
+      state.archiveSection=number;
       state.term=section.offer.term;
       return navigate('grade-attendance',{course:section.offer.id,gradeSection:number});
     }
     case 'export-grades': return downloadGrades(button.dataset.kind);
-    case 'export-quality': return downloadArtifact(`/api/grades/${state.gradeSection}/quality.pdf`,'课程考核质量分析表.pdf');
+    case 'export-quality': return generateMaterial(state.gradeSection,'quality',0,true);
     case 'edit-quality': return editQuality();
     case 'reset-quality': {
       const paragraph=qualityEdit.editor.find(field=>field.key===id);
@@ -1773,6 +2018,7 @@ async function handleButton(button){
     }
     case 'export-appraisals': if(await flushReviewScore()&&leaveDraft()) return exportAppraisals(state.section);return;
     case 'assignment-import':
+      if(state.page==='platforms'){state.section=number;state.offering=sectionBy(number).offer.id;await navigate('review-assignments');}
       if(state.assignmentSaving||assignmentChangeCount()) throw new Error('请先保存修改，再导入成绩。');
       return showAssignmentUpload();
     case 'assignment-roster': {
@@ -1807,7 +2053,7 @@ async function handleButton(button){
     }
     case 'assignment-remap': return showAssignmentUpload();
     case 'copy-grades': return copyGrades();
-    case 'attendance-upload': return attendanceUpload();
+    case 'attendance-upload': if(state.page==='platforms'){state.gradeSection=number;state.offering=sectionBy(number).offer.id;await navigate('grade-attendance');}return attendanceUpload();
     case 'attendance-rule': return attendanceRuleDialog();
     case 'grade-review': case 'grade-assignment-review': {
       state.task=number;
@@ -1863,6 +2109,12 @@ async function handleButton(button){
       return showDialog('覆盖导入学生名单',form('roster-preview',`<input type="hidden" name="section" value="${number}"><p>${safe(section.code+' '+section.name)}</p>${rawInput('students',number)}<p class="subtle">选择正式名单，预览新增、保留和移出人员。</p>`,'预览名单'));
     }
     case 'roster-show': return courseRosterDialog(number);
+    case 'roster-confirm': {
+      const detail=button.dataset.diff;
+      if(!confirm(detail?'正式名单比课表'+detail+'。确认按当前实际名单通过核对？课表原人数将保留。':'确认当前教学班名单已核对？'))return;
+      await api(action,{section:number,signature:button.dataset.signature});
+      await reload();draw();return courseRosterDialog(number);
+    }
     case 'roster-remove': {
       const section=Number(button.dataset.section);
       if(!confirm(`将「${button.dataset.name}」移出本班名册？已有记录将保留。`))return;
@@ -1935,7 +2187,7 @@ async function handleButton(button){
       }else rubric.dimensions.splice(number,1);
       return drawTaskEditor();
     }
-    case 'source': return showDialog('登记本地资料',form('source',pathField()+select('kind','用途',['归档模板','正式考核试卷','分组核对图','其他资料'].map(v=>option(v,v)).join(''))+select('offering','使用范围',option('','公共资料')+termOfferings().map(o=>option(o.id,o.name)).join(''))));
+    case 'source': return showDialog('登记本地资料',form('source',pathField()+select('kind','用途',['学生作业附件','教务系统成绩录入模板','归档模板','正式考核试卷','分组核对图','其他资料'].map(v=>option(v,v,button.dataset.kind)).join(''))+select('offering','使用范围',option('','公共资料')+termOfferings().map(o=>option(o.id,o.name)).join(''))+select('section','教学班',option('','不限')+archiveSections().map(s=>option(s.id,s.offer.name+' · '+s.code,state.archiveSection)).join(''))));
     case 'source-preview': {
       const source=state.overview.sources.find(s=>s.id===number);
       return showDialog(source.label,`<div class="preview">${mediaView({id:number,name:source.label},true)}</div>`,true);
@@ -1946,8 +2198,32 @@ async function handleButton(button){
       if(result.path) button.closest('.inline-field').querySelector('input').value=result.path;
       return;
     }
+    case 'files':
+      if(!state.section)return chooseReviewClass('files');
+      return filesDialog();
+    case 'work-choose': {
+      const append=button.dataset.append==='1';
+      const data=append?'data-append="1"':'';
+      return showDialog('选择作品',`<div class="actions">${btn('选择文件','pick-work-files',{data})}
+        ${btn('选择文件夹','pick-work-folders',{data})}</div>`+
+        form('work-paths',`<input type="hidden" name="append" value="${append?1:0}">`+
+        textArea('paths','或粘贴文件、文件夹路径（每行一个）','','4'),'预览匹配'));
+    }
+    case 'work-audit': {
+      const paths=classWorkFiles().filter(f=>f.available).map(f=>f.path);
+      if(!paths.length)throw new Error('当前教学班没有可读取的作品，请先选择作品。');
+      return workSelectionPreview(paths,state.task,button);
+    }
+    case 'work-match-groups':
     case 'scan':
     case 'folder-groups': return folderGroupStart();
+    case 'work-select-all':
+    case 'work-select-none':
+      workSelection.rows.forEach(row=>{if(!row.saved)row.selected=action==='work-select-all';});
+      return workSelectionView();
+    case 'work-select-page':workSelection.page=number;return workSelectionView();
+    case 'work-select-recheck':return workSelectionRecheck();
+    case 'work-select-done':return dialog.close();
     case 'folder-all':
     case 'folder-none':
       $$('[data-form="folder-group-confirm"] input[type=checkbox]').forEach(c=>c.checked=action==='folder-all');return;
@@ -2015,9 +2291,16 @@ function advanceStudent(){
 }
 async function courseRosterDialog(id){
   const section=sectionBy(id);
-  const people=await api(`roster?offering=${section.offer.id}&section=${id}`);
-  const rows=people.map(person=>`<tr><td>${safe(person.number)}</td><td>${safe(person.name)}</td><td>${safe(person.admin_class||'—')}</td><td>${btn('移出','roster-remove',{className:'small',data:`data-id="${person.id}" data-section="${id}" data-name="${safe(person.name)}"`})}</td></tr>`).join('');
-  showDialog(`${section.code} · 学生名单`,`<p>当前名单 ${people.length} 人</p>${btn('覆盖导入','roster',{data:`data-id="${id}"`})}
+  const check=await api('roster-check',{section:id});
+  const people=check.people;
+  const diff=check.expected===null?0:check.count-check.expected;
+  const detail=diff? (diff<0?'少':'多')+Math.abs(diff)+' 人':'';
+  const pending=people.length-check.count;
+  const rows=people.map(person=>`<tr><td>${safe(person.number)}</td><td>${safe(person.name)}${person.identity_status==='confirmed'?'':tag('待核对','warn')}</td><td>${safe(person.admin_class||'—')}</td><td>${btn('移出','roster-remove',{className:'small',data:`data-id="${person.id}" data-section="${id}" data-name="${safe(person.name)}"`})}</td></tr>`).join('');
+  showDialog(`${section.code} · 学生名单`,`<div class="actions"><strong>正式名单 ${check.count} 人 · 课表 ${check.expected??'未登记'} 人</strong>
+    ${detail?tag(detail,'warn'):''}${pending?tag('待确认 '+pending+' 人','warn'):''}
+    ${check.checkedAt?tag('核对通过 · '+shortDate(check.checkedAt),'good'):btn('确认核对通过','roster-confirm',{className:'primary',data:`data-id="${id}" data-signature="${check.signature}" data-diff="${detail}" ${!check.count||pending?'disabled':''}`})}
+    ${btn('覆盖导入','roster',{data:`data-id="${id}"`})}</div>
     <div class="table-wrap section-gap"><table><thead><tr><th>学号</th><th>姓名</th><th>行政班</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>
     ${form('roster-add',`<input type="hidden" name="section" value="${id}">`+field('number','学号','','required')+field('name','姓名','','required')+field('admin_class','行政班（选填）',''),'新增学生')}`,true);
 }
@@ -2029,6 +2312,48 @@ async function submitForm(target, submitter){
   const optionalId=name=>Number(value(name))||null;
   let result,status;
   switch(type){
+    case 'archive-process-preview': {
+      const section=optionalId('section');
+      const template=value('path')?'':value('template');
+      const preview=await api(type,{section,template,path:value('path')});
+      const headers=preview.headers.map(h=>`<tr><td>${safe(h.label)}</td><td>${safe(h.original||'空白')}</td><td>${safe(h.actual||'未设置')}</td><td>${h.conflict?
+        `<select required name="choice-${safe(h.label)}"><option value="">请选择</option><option value="actual">使用课程信息</option>${h.label==='人数'?'':'<option value="keep">保留原值</option>'}</select>`:safe(h.value||'—')}</td></tr>`).join('');
+      const rows=preview.rows.map(r=>`<tr><td>${r.row}</td><td>${safe(r.number)}</td><td>${safe(r.name)}</td></tr>`).join('');
+      const hidden=(key,val)=>`<input type="hidden" name="${key}" value="${safe(val)}">`;
+      return showDialog('核对班级副本',form('archive-process-confirm',
+        hidden('section',section)+hidden('template',template)+hidden('path',preview.path)+hidden('signature',preview.signature)+hidden('download',value('download'))+
+        `<p>${safe(sectionBy(section).name)} · ${preview.rows.length} 人 · ${safe(preview.path)}</p>
+        ${preview.added?`<p>已在班级副本补足 ${preview.added} 行</p>`:''}
+        ${headers?`<table><thead><tr><th>表头</th><th>模板</th><th>课程信息</th><th>填写值</th></tr></thead><tbody>${headers}</tbody></table>`:''}
+        <div class="table-wrap"><table><thead><tr><th>原表行号</th><th>学号</th><th>姓名</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="subtle">确认后按学号填入过程成绩，保留公式、签字区和打印设置。</p>`,'确认名单并填入成绩'),true);
+    }
+    case 'archive-process-confirm': {
+      await generateMaterial(optionalId('section'),'process',0,value('download')==='1',{path:value('path'),template:value('template'),signature:value('signature'),choices:Object.fromEntries([...values].filter(([key])=>key.startsWith('choice-')).map(([key,v])=>[key.slice(7),v]))});
+      dialog.close();return;
+    }
+    case 'archive-template-edit':
+      templateLibrary=await api(type,{...Object.fromEntries(values),fields:values.getAll('fields')});
+      dialog.close();draw();return message('已完成');
+    case 'archive-template-add': case 'archive-rule': case 'archive-review': case 'archive-link': case 'archive-print': case 'archive-publish': {
+      const payload={...Object.fromEntries(values),section:state.archiveSection};
+      for(const key of ['applicable','signature','printing','approved','signed','print','assessmentScope','merge','draft']){
+        if(type!=='archive-publish'||key!=='signature')payload[key]=values.has(key)&&value(key)!=='';
+      }
+      if(type==='archive-template-add')payload.fields=values.getAll('fields');
+      if(type==='archive-print')payload.selected=values.getAll('selected');
+      if(type==='archive-publish'){
+        payload.signature=archiveReport.signature;
+        payload.update=optionalId('update');
+        if(payload.update&&!confirm('确认更新指定正式目录？原版本将完整保留在历史目录。'))return;
+        payload.confirmed=!!payload.update;
+      }
+      const result=await api(type,payload);
+      dialog.close();await loadArchive();draw();
+      if(type==='archive-publish')return showDialog('已生成归档目录',`<p>${safe(result.directory)}</p>`+btn('打开目标文件夹','archive-open',{data:`data-id="${result.id}"`}));
+      if(type==='archive-print')return showDialog('打印准备已完成',`<p>${safe(result.directory)}</p>`+(result.skipped.length?`<p>以下材料需单独打印，未合并进 PDF：${safe(result.skipped.join('、'))}</p>`:''));
+      return message('已保存');
+    }
     case 'app-settings-save':appSettings=await api(type,{auto_check:values.has('auto_check'),auto_backup:values.has('auto_backup')});draw();return message('设置已保存');
     case 'cover-copy-preview': {
       coverDraft={...coverDraft,source_section:+value('source_section'),source_mode:value('source_mode'),source_text:value('source_text')};
@@ -2372,7 +2697,7 @@ async function submitForm(target, submitter){
       newTaskDraft=null;
       break;
     }
-    case 'source': await api(type,{path:value('path'),kind:value('kind'),offering:optionalId('offering')});status='已登记本地资料';break;
+    case 'source': await api(type,{path:value('path'),kind:value('kind'),section:optionalId('section'),offering:sectionBy(optionalId('section'))?.offer.id||optionalId('offering')});status='已登记本地资料';break;
     case 'scan': return workSelectionPreview([value('path'),...value('multiple').split('\n').map(s=>s.trim())].filter(Boolean),state.task,target);
     case 'group': await api(type,{task:state.task,label:value('label')});await loadReview();status='小组已创建';break;
     case 'group-import': throw new Error('请从管理分组的名单预览入口导入。');
@@ -2419,7 +2744,7 @@ dialog.addEventListener('close',()=>{
 document.addEventListener('click',async event=>{
   const button=event.target.closest('[data-action]');
   if(!button) return;
-  const busy=['material-batch','material-choose','material-open','material-edit','pick','pick-work-files','pick-work-folders','work-select-recheck','group-image-reparse','project-create','open-project','open-archive','restore','export-grades','export-appraisals','export-quality','raw-organize','raw-open'].includes(button.dataset.action);
+  const busy=['archive-generate','archive-template-generate','material-batch','material-choose','material-open','material-edit','pick','pick-work-files','pick-work-folders','work-select-recheck','group-image-reparse','project-create','open-project','open-archive','restore','export-grades','export-appraisals','export-quality','raw-organize','raw-open'].includes(button.dataset.action);
   if(busy) button.disabled=true;
   try{await handleButton(button);}catch(error){
     const area=dialog.open&&$('.form-error',dialog);
@@ -2520,18 +2845,26 @@ document.addEventListener('change',async event=>{
       projectSectionFields();
     }else if(target.matches('[data-attendance-student]')){
       await editAttendanceStatus(target);
+    }else if(action==='preparation-section'){
+      state.archiveSection=state.section=state.gradeSection=+target.value;
+      state.offering=sectionBy(state.archiveSection).offer.id;
+      draw();
+    }else if(action==='archive-section'){
+      state.archiveSection=state.gradeSection=state.section=+target.value;
+      state.offering=sectionBy(state.archiveSection).offer.id;
+      await loadArchive();draw();
     }else if(action==='term'){
       state.term=target.value;state.offering=termOfferings()[0]?.id||0;await navigate(state.page);
     }else if(action==='grade-course'){
       state.offering=+target.value;await loadGrades();
     }else if(action==='grade-section'){
-      state.gradeSection=+target.value;await loadGrades();
+      state.archiveSection=state.gradeSection=+target.value;await loadGrades();
     }else if(action==='review-course'){
       state.offering=+target.value;await loadReview(0,true);draw();
     }else if(action==='review-task'){
       await loadReview(+target.value,true);draw();
     }else if(action==='review-section'){
-      state.section=+target.value;state.group=0;state.student=0;state.draft=null;state.file=0;
+      state.archiveSection=state.section=+target.value;state.group=0;state.student=0;state.draft=null;state.file=0;
       if(state.page==='review-assignments') await loadReview(state.task,true);
       draw();
     }else if(target.name==='attendance-sheet'){
@@ -2576,6 +2909,7 @@ window.addEventListener('beforeunload',event=>{if(filmDraft?.dirty||filmRequest|
 try{
   await reload();
   if(Object.hasOwn(pageAliases,initialHash)) history.replaceState(null,'',`#${state.page}`);
+  if(Object.hasOwn(archivePages,state.page)||state.page==='generation')await loadArchive();
   if(isReviewPage(state.page)) await loadReview(0,true);
   if(state.page==='platforms') await loadPlatforms();
   else if(isGradePage(state.page)) await loadGrades();

@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from archive_app.course_roster import change
+from archive_app.course_roster import change, roster_check
 from archive_app.grades import gradebook
 from archive_app.folder_groups import formal_students
 from archive_app.workspace import Workspace
@@ -28,6 +28,11 @@ class CourseRosterTests(unittest.TestCase):
                 ws.set_member(db, 1, group, ws.students(db, 1)[0]['id'], True)
             change(ws, 2, 'add', data={'number':'002','name':'乙'}, commit=True)
             with ws.connect() as db:
+                db.execute('UPDATE sections SET expected=2 WHERE id=1')
+                check = roster_check(db,1)
+                self.assertEqual((check['count'],check['expected']),(1,2))
+                self.assertTrue(roster_check(db,1,check['signature'])['checkedAt'])
+                self.assertIsNone(roster_check(db,2)['checkedAt'])
                 original = ws.students(db, 1)[0]['id']
                 db.execute('INSERT INTO grade_inputs(enrollment_id,participation) VALUES(?,85)', (original,))
             path = root / '名单.csv'
@@ -40,6 +45,10 @@ class CourseRosterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '重新预览'):
                 change(ws, 1, 'replace', path=path, data={'signature':'stale'}, commit=True)
             change(ws, 1, 'replace', path=path, data=preview, commit=True)
+            with ws.connect() as db:
+                self.assertIsNone(roster_check(db,1)['checkedAt'])
+                with self.assertRaisesRegex(ValueError,'重新核对'):
+                    roster_check(db,1,check['signature'])
             with ws.connect() as db:
                 self.assertEqual([(p['number'],p['section_id']) for p in ws.students(db,1)], [('003',1),('002',2)])
                 other = ws.students(db,1)[0]['id']

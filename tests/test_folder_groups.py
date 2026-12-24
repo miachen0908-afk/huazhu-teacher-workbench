@@ -129,3 +129,17 @@ class AuthoritativeGroupRosterTests(unittest.TestCase):
         folder_groups.remove_members(self.ws,{'task':1,'section':1,'operation':'group','group':self.first})
         self.assertEqual(self.memberships(1),{})
         self.assertEqual(self.memberships(2),{4:self.other})
+
+    def test_formal_roster_hides_old_group_entries_and_legacy_attendance_students(self):
+        with self.ws.connect() as db:
+            db.execute("UPDATE enrollments SET identity_status='confirmed' WHERE id=5")
+            db.execute("UPDATE students SET number='005' WHERE id=5")
+            db.execute("INSERT INTO sources(id,kind,offering_id,section_id,path,label) VALUES(3,'学习通签到',1,1,'旧考勤','旧考勤')")
+            db.execute("INSERT INTO imported_rows VALUES(3,5,'{}')")
+        review = self.ws.review(1)
+        self.assertEqual({person['id'] for person in review['students']}, {1, 2, 3, 4})
+        self.assertNotIn(5, {member['enrollment_id'] for group in review['groups'] for member in group['members']})
+        with self.ws.connect() as db:
+            self.assertEqual(folder_groups.section_memberships(db, 1, 1)[5], self.second)
+            db.execute("INSERT INTO roster_removed VALUES(1),(2),(3)")
+        self.assertEqual([person['id'] for person in self.ws.review(1)['students']], [4])

@@ -23,7 +23,7 @@ from .workspace import STATUSES, Workspace, decoded, packed, path_input
 from .automation.service import service as platform_service
 
 ROOT = Path(__file__).resolve().parent.parent
-STATIC = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css'),
+STATIC = {'/brand.png': ('brand.png', 'image/png'), '/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css'),
           '/quality.css': ('quality.css', 'text/css')}
 ALLOWED_PREVIEW = {'.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi', '.pdf', '.doc', '.docx', '.png', '.jpeg', '.jpg', '.webp', '.txt'}
 
@@ -237,6 +237,9 @@ def task_standard_action(ws, data):
 
 
 def application_action(ws, action, data):
+    if action.startswith('archive-') and action != 'archive-location':
+        from . import acceptance
+        return acceptance.action(ws, action, data)
     if action=='film-review-save':
         return film_reviews.save(ws,data)
     if action == 'report-review-save':
@@ -379,6 +382,13 @@ def application_action(ws, action, data):
         result=ws.schedule_import(path, rows, data.get('projects', True))
         result['archiveWarning']=raw_materials.import_copy(ws,path,'schedule',rows=rows)
         return result
+    if action in ('roster-check', 'roster-confirm'):
+        from .course_roster import roster_check
+        with ws.connect() as db:
+            if action == 'roster-confirm':
+                db.execute('BEGIN IMMEDIATE')
+                return roster_check(db, int(data['section']), data['signature'])
+            return roster_check(db, int(data['section']))
     if action in ('roster-preview', 'roster-replace', 'roster-add', 'roster-remove'):
         from . import course_roster
         section = int(data['section'])
@@ -536,6 +546,17 @@ def application_action(ws, action, data):
                 folder = folder / '03 正式归档材料' / f"{data['number']} {title['title']}"
             return open_local_folder(folder)
         elif action == 'pick':
+            if sys.platform == 'win32':
+                picker = 'FolderBrowserDialog' if data.get('folder') else 'OpenFileDialog'
+                property_name = 'SelectedPath' if data.get('folder') else 'FileName'
+                script = f'''[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Windows.Forms
+$p=New-Object System.Windows.Forms.{picker}
+if($p.ShowDialog() -eq 'OK'){{[Console]::Write($p.{property_name})}}
+$p.Dispose()'''
+                result = subprocess.run(['powershell.exe','-NoProfile','-STA','-EncodedCommand',
+                    base64.b64encode(script.encode('utf-16-le')).decode()], capture_output=True, encoding='utf-8', check=True, timeout=180)
+                return {'path':result.stdout.strip()}
             if sys.platform != 'darwin':
                 raise ValueError('请直接粘贴本地路径。')
             phrase = 'choose folder' if data.get('folder') else 'choose file'
@@ -691,7 +712,18 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('此页不可用。')
                     return self.send_file(pdf_image(ws, prepared, page), 'image/png')
                 return self.send_file(prepared)
-            grade_route = re.fullmatch(r'/api/grades/(\d+)(?:/(attendance|process|register|quality|quality\.pdf))?', url.path)
+            generated = re.fullmatch(r'/api/archive-generated/(\d+)',url.path)
+            if generated:
+                with ws.connect() as db:
+                    row = db.execute("SELECT path,checksum FROM archive_files WHERE id=? AND origin LIKE '本地生成%'",
+                                     (int(generated[1]),)).fetchone()
+                if not row:
+                    raise ValueError('找不到中间材料。')
+                path = Path(row['path'])
+                if raw_materials.digest(path)!=row['checksum']:
+                    raise ValueError('文件已改变，请重新核对。')
+                return self.send_file(path,download=path.name.split('-',1)[-1])
+            grade_route = re.fullmatch(r'/api/grades/(\d+)(?:/(attendance|process|register|quality|quality\.docx|quality\.pdf))?', url.path)
             if grade_route:
                 section, kind = int(grade_route[1]), grade_route[2]
                 if not kind:
@@ -700,6 +732,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(book)
                 if kind == 'quality':
                     return self.respond(quality_reports.report_for_section(ws, section))
+                if kind == 'quality.docx':
+                    return self.send_download(*quality_reports.export_word(ws,section))
                 if kind == 'quality.pdf':
                     return self.send_download(*quality_reports.export_pdf(ws, section))
                 payload, filename = grade_exports.export_grades(ws, section, kind)
@@ -811,7 +845,7 @@ def open_server(port, data, open_browser):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='华珠教师归档工作台 V1.0')
+    parser = argparse.ArgumentParser(description='华珠教师归档助手')
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--data', type=Path, default=ROOT / '运行数据')
     parser.add_argument('--open', action='store_true', help='启动后打开工作台')
@@ -826,7 +860,7 @@ def main():
         import threading
         threading.Thread(target=startup,args=(server.workspace,),daemon=True).start()
         address = f'http://127.0.0.1:{server.server_port}/'
-        print(f'华珠教师归档工作台正在运行：{address}', flush=True)
+        print(f'华珠教师归档助手正在运行：{address}', flush=True)
         if args.open:
             webbrowser.open(address)
         try:

@@ -281,3 +281,81 @@ def export_pdf(ws, section_id):
         payload = document.tobytes(garbage=4, deflate=True)
     filename = name_segment(f"{section['term']}-{section['code']}-{section['course']}-{TITLE}") + '.pdf'
     return payload, filename
+
+
+def export_word(ws, section_id):
+    """Editable Word tables from the same saved report used for screen preview."""
+    from io import BytesIO
+    from zipfile import ZipFile, ZIP_DEFLATED
+    from xml.etree import ElementTree as ET
+
+    report, _ = saved_report(ws, section_id)
+    section, exam = report['section'], report['exam']
+    ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    w = '{'+ns+'}'
+    document = ET.Element(w+'document')
+    body = ET.SubElement(document,w+'body')
+
+    def paragraph(parent, text, size=21, bold=False, center=False):
+        p = ET.SubElement(parent,w+'p')
+        props = ET.SubElement(p,w+'pPr')
+        ET.SubElement(props,w+'spacing',{w+'after':'80'})
+        if center:
+            ET.SubElement(props,w+'jc',{w+'val':'center'})
+        run = ET.SubElement(p,w+'r')
+        style = ET.SubElement(run,w+'rPr')
+        ET.SubElement(style,w+'rFonts',{w+'eastAsia':'宋体',w+'ascii':'Calibri'})
+        if bold:
+            ET.SubElement(style,w+'b')
+        ET.SubElement(style,w+'sz',{w+'val':str(size)})
+        for index, line in enumerate(str(text if text is not None else '—').split('\n')):
+            if index:
+                ET.SubElement(run,w+'br')
+            ET.SubElement(run,w+'t',{'{http://www.w3.org/XML/1998/namespace}space':'preserve'}).text = line
+
+    def table(rows, widths, labels=False):
+        tbl = ET.SubElement(body,w+'tbl')
+        props = ET.SubElement(tbl,w+'tblPr')
+        ET.SubElement(props,w+'tblW',{w+'w':str(sum(widths)),w+'type':'dxa'})
+        borders = ET.SubElement(props,w+'tblBorders')
+        for edge in ('top','left','bottom','right','insideH','insideV'):
+            ET.SubElement(borders,w+edge,{w+'val':'single',w+'sz':'4',w+'color':'777777'})
+        grid = ET.SubElement(tbl,w+'tblGrid')
+        for width in widths:
+            ET.SubElement(grid,w+'gridCol',{w+'w':str(width)})
+        for i, row in enumerate(rows):
+            tr = ET.SubElement(tbl,w+'tr')
+            for j, (value,width) in enumerate(zip(row,widths)):
+                cell = ET.SubElement(tr,w+'tc')
+                ET.SubElement(ET.SubElement(cell,w+'tcPr'),w+'tcW',{w+'w':str(width),w+'type':'dxa'})
+                paragraph(cell,value,20, i==0 or j==0, not labels or j==0)
+
+    paragraph(body,SCHOOL,24,True,True)
+    paragraph(body,TITLE,32,True,True)
+    paragraph(body,section['term'],21,False,True)
+    table([['课程编码',section['course_code'],'考核班级',section['name'],'应考人数',report['expected']],
+           ['课程名称',section['course'],'考试类型',section['assessment'],'实考人数',exam['count']]],
+          [1200,2100,1200,2800,1200,1100])
+    paragraph(body,'考试成绩分布（卷面）',22,True)
+    bands=exam['bands']
+    table([['分数段',*[b['range'] for b in bands],'平均分','及格率'],
+           ['人数',*[b['count'] for b in bands],score_text(exam['average']),percentage_text(exam['passRate'])],
+           ['百分比',*[percentage_text(b['share']) for b in bands],'','']], [1200]*8)
+    paragraph(body,'质量分析与改进措施',22,True)
+    table(zip(SECTION_LABELS,report['sections']),[2100,7500],True)
+    paragraph(body,report['footnote'],18)
+    paragraph(body,'任课教师签字：________________　　日期：________________')
+    layout=ET.SubElement(body,w+'sectPr')
+    ET.SubElement(layout,w+'pgSz',{w+'w':'11906',w+'h':'16838'})
+    ET.SubElement(layout,w+'pgMar',{w+k:'1100' for k in ('top','bottom','left','right')})
+    with BytesIO() as stream:
+        with ZipFile(stream,'w',ZIP_DEFLATED) as archive:
+            archive.writestr('[Content_Types].xml','''<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+                </Types>''')
+            archive.writestr('_rels/.rels','''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+                </Relationships>''')
+            archive.writestr('word/document.xml',ET.tostring(document,encoding='utf-8',xml_declaration=True))
+        return stream.getvalue(),name_segment(f"{section['term']}-{section['code']}-{section['course']}-{TITLE}")+'.docx'

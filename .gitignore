@@ -11,3 +11,6 @@ __pycache__/
 *.db
 *.db-*
 .发布准备/
+/build/
+/dist/
+/HuazhuTeacherWorkbench.spec

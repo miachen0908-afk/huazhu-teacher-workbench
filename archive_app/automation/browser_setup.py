@@ -5,11 +5,22 @@ import sys
 from .browser_runtime import launch_browser, BrowserStartError, MODES
 
 
+def install_command():
+    if getattr(sys, 'frozen', False):
+        from playwright._impl._driver import compute_driver_executable, get_driver_env
+        executable, cli = compute_driver_executable()
+        return [executable, cli, 'install', 'chromium'], get_driver_env()
+    return [sys.executable, '-m', 'playwright', 'install', 'chromium'], None
+
+
 def prepare(check_only=False,mode='auto'):
     installed=True
     if not check_only:
         print('正在安装匹配当前版本的 Chromium（已安装的版本会复用）…',flush=True)
-        try: installed=subprocess.run([sys.executable,'-m','playwright','install','chromium']).returncode==0
+        command, environment = install_command()
+        try:
+            kwargs = {'env': environment} if environment else {}
+            installed = subprocess.run(command, **kwargs).returncode == 0
         except OSError: installed=False
         if not installed: print('Chromium 下载未完成，正在检查本机已有的备用浏览器。',flush=True)
     from playwright.sync_api import sync_playwright

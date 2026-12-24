@@ -23,6 +23,8 @@ def change(ws, section, operation, *, path=None, data=None, commit=False):
             raise ValueError('请先选择教学班。')
         current = {person['id']: person for person in ws.students(db, record['offering_id'])
                    if person['section_id'] == section}
+        if commit:
+            db.execute('DELETE FROM roster_checks WHERE section_id=?', (section,))
         if operation == 'remove':
             if data['student'] not in current:
                 raise ValueError('名册已变化，请重新打开。')
@@ -74,3 +76,26 @@ def change(ws, section, operation, *, path=None, data=None, commit=False):
                     'sheet': row.get('sheet', '手动新增'), 'columns': row.get('columns', {})})))
         db.executemany('INSERT INTO roster_removed VALUES(?)', [(person['id'],) for person in removed])
     return {'count': len(rows)}
+
+
+def roster_check(db, section, signature=None):
+    record = db.execute('SELECT expected FROM sections WHERE id=?', (section,)).fetchone()
+    if not record:
+        raise ValueError('请选择有效教学班。')
+    people = [dict(row) for row in db.execute("""SELECT e.id, s.number, s.name, e.admin_class, e.identity_status
+        FROM enrollments e JOIN students s ON s.id=e.student_id WHERE e.section_id=?
+        AND e.id NOT IN (SELECT enrollment_id FROM roster_removed)
+        ORDER BY s.number, e.id""", (section,))]
+    count = sum(person['identity_status']=='confirmed' for person in people)
+    current = hashlib.sha256(packed([section,record['expected'],people]).encode()).hexdigest()
+    if signature is not None:
+        if signature != current:
+            raise ValueError('名单或课表人数已变化，请重新核对。')
+        if not count or any(p['identity_status']!='confirmed' or not p['number'] for p in people):
+            raise ValueError('请先核对待确认人员及学号。')
+        db.execute("""INSERT INTO roster_checks(section_id,signature) VALUES(?,?)
+            ON CONFLICT(section_id) DO UPDATE SET signature=excluded.signature, checked_at=CURRENT_TIMESTAMP""",
+            (section,current))
+    saved = db.execute('SELECT signature,checked_at FROM roster_checks WHERE section_id=?', (section,)).fetchone()
+    return dict(people=people,expected=record['expected'],count=count,signature=current,
+                checkedAt=saved['checked_at'] if saved and saved['signature']==current else None)
