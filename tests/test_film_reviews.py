@@ -80,12 +80,17 @@ class FilmReviewTests(unittest.TestCase):
                 db.execute("INSERT INTO work_files(id,task_id,group_id,path,name,kind,match,root) VALUES(2,1,?,?,'clip2.mp4','视频','小组共享','')",(other,str(second_path)))
             save(reopened,{'task':1,'group':other,'video':2,'revision':0,'confirm':True,
                            'scores':[20,15,15,10],'manual':'第二组评阅','labels':{}})
+            from archive_app import folder_groups
             with reopened.connect() as db:
-                reopened.set_member(db,1,other,1,True)
+                db.execute("INSERT INTO sources(id,kind,offering_id,section_id,path,label) VALUES(1,'学生名单',1,1,'正式名单','名单')")
+                db.execute("INSERT INTO imported_rows VALUES(1,1,'{}')")
+                folder_groups.scope_group(db,other,1)
+            request={'task':1,'section':1,'text':'第二组：学生'}
+            preview=folder_groups.pasted_groups(reopened,request)
+            folder_groups.pasted_groups(reopened,{**request,'signature':preview['signature']},True)
             self.assertEqual(gradebook(reopened,1)[0]['rows'][0]['entry'][5],70)
             self.assertEqual(reopened.review(1)['scores'][0]['rubric']['film_adjustment']['group'],other)
-            with reopened.connect() as db:
-                reopened.set_member(db,1,None,1,True)
+            folder_groups.remove_members(reopened,{'task':1,'section':1,'operation':'section'})
             self.assertIsNone(gradebook(reopened,1)[0]['rows'][0]['entry'][5])
             with reopened.connect() as db:
                 reopened.set_member(db,1,group,1,True)

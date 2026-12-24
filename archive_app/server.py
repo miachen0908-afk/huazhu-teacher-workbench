@@ -312,9 +312,10 @@ def application_action(ws, action, data):
             result=app_settings.backup(ws)
             webbrowser.open(result['release']['url'])
             return result
-    if action in ('group-members-save','group-names-preview','group-names-confirm'):
+    if action in ('group-members-save','group-members-remove','group-names-preview','group-names-confirm'):
         from . import folder_groups
         if action=='group-members-save':return folder_groups.save_group(ws,data)
+        if action=='group-members-remove':return folder_groups.remove_members(ws,data)
         return folder_groups.pasted_groups(ws,data,commit=action.endswith('confirm'))
     if action in ('work-group-preview','work-group-confirm'):
         from . import folder_groups
@@ -407,16 +408,16 @@ def application_action(ws, action, data):
     if action == 'quality-report-text':
         return quality_reports.save_text(ws, data['section'], data['updates'], data['baseline'])
     if action == 'group-import':
-        path = path_input(data['path']) if data.get('path') else None
-        rows = imports.group_rows(path) if path else [
-            (label.strip(), imports.clean(identifier))
-            for line in data.get('text', '').splitlines()
-            for label, separator, identifiers in [re.split('([:：\\t])', line, maxsplit=1) if re.search('[:：\\t]', line) else ('', '', '')]
-            for identifier in re.split(r'[，,、\s]+', identifiers.strip()) if label.strip() and identifier
-        ]
-        if not rows:
-            raise ValueError('请输入分组名单，每行使用「小组：学号、学号」。')
-        return ws.group_import(data['task'], rows, path)
+        from . import folder_groups
+        if not data.get('section'):raise ValueError('请先选择当前教学班。')
+        if data.get('path'):
+            path=path_input(data['path'])
+            aliases={**imports.ROSTER_ALIASES,'group':('小组','组别','组号','小组名称')}
+            rows=[{'label':row['group'],'identifier':row['name'] or row['number'],'number':row['number']}
+                  for _,table in imports.sheets(path) for row,_ in imports.records(table,aliases,('group',))
+                  if row['number'] or row['name']]
+            return folder_groups.replace_group_rows(ws,data,rows,commit=data.get('phase')=='commit')
+        return folder_groups.pasted_groups(ws,data,commit=data.get('phase')=='commit')
     with ws.connect() as db:
         if action == 'project':
             db.execute('BEGIN IMMEDIATE')
@@ -764,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             action = self.path.removeprefix('/api/actions/')
             size = int(self.headers.get('Content-Length', '0'))
-            limit = 24 * 1024 * 1024 if action in ('task', 'task-document', 'task-standard', 'assignment-scores', 'attendance-import', 'material-upload', 'cover-copy-preview') else 2 * 1024 * 1024
+            limit = 24 * 1024 * 1024 if action in ('task', 'task-document', 'task-standard', 'assignment-scores', 'attendance-import', 'material-upload', 'cover-copy-preview', 'group-names-preview', 'group-names-confirm') else 2 * 1024 * 1024
             if not 0 < size <= limit:
                 raise ValueError('提交内容为空或过大。')
             data = json.loads(self.rfile.read(size))

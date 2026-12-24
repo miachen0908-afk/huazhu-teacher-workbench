@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS work_groups (
  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks, label TEXT NOT NULL,
  identity TEXT NOT NULL, UNIQUE(task_id,identity)
 );
+CREATE TABLE IF NOT EXISTS group_section_scope (
+ group_id INTEGER PRIMARY KEY REFERENCES work_groups ON DELETE CASCADE,
+ section_id INTEGER NOT NULL REFERENCES sections
+);
 CREATE TABLE IF NOT EXISTS group_members (
  group_id INTEGER NOT NULL REFERENCES work_groups, enrollment_id INTEGER NOT NULL REFERENCES enrollments,
  expected INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(group_id,enrollment_id)

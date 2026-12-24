@@ -24,6 +24,8 @@ class ReviewImportTests(unittest.TestCase):
                     (4,'01234564','重名'),(5,'01234565','重名');
                 INSERT INTO enrollments(id,section_id,student_id)
                     VALUES(1,1,1),(2,2,2),(3,2,3),(4,1,4),(5,2,5);
+                INSERT INTO sources(id,kind,offering_id,section_id,path,label) VALUES(1,'学生名单',1,1,'甲名单','名单'),(2,'学生名单',1,2,'乙名单','名单');
+                INSERT INTO imported_rows VALUES(1,1,'{}'),(1,4,'{}'),(2,2,'{}'),(2,3,'{}'),(2,5,'{}');
                 INSERT INTO tasks VALUES(1,1,'短片','期末作品','综合评分','{}','');
             """)
 
@@ -98,37 +100,29 @@ class ReviewImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '重新预览'):
             self.action('work-selection-confirm', rows=draft)
 
-    def test_image_preview_wraps_and_crosses_sections_with_explicit_move(self):
+    def test_image_preview_blocks_cross_class_and_replaces_current_class(self):
         prior = self.group('第三组')
+        self.action('member', student=1, group=prior)
         self.action('member', student=3, group=prior)
-        text = '分组名单\n第 一 组：刘 同 学\n 01234562 李同学\n第2组：张同学、重名、误识别'
-        draft = self.action('group-image-preview', text=text)['rows']
-        self.assertEqual([(r['label'], r['student']) for r in draft],
-                         [('第一组', 1), ('第一组', 2), ('第2组', 3), ('第2组', None), ('第2组', None)])
-        self.assertIn('待确认调组', draft[2]['status'])
-        self.assertIn('重名', draft[3]['status'])
-        self.assertIn('未匹配', draft[4]['status'])
-        self.assertEqual(len(self.ws.review(1)['groups']), 1)
-        draft[3]['student'] = 5
-        draft[4]['skip'] = True
-        with self.assertRaisesRegex(ValueError, '重新核对'):
-            self.action('group-image-confirm', rows=draft)
-        draft[2]['allowMove'] = True
-        checked = self.action('group-image-preview', rows=draft)['rows']
-        self.assertEqual(self.action('group-image-confirm', rows=checked), {'matched': 4, 'skipped': 1})
+        draft = self.action('group-image-preview', section=1, text='第一组：刘同学、李同学、误识别')
+        self.assertFalse(draft['canConfirm'])
+        with self.assertRaises(ValueError):
+            self.action('group-image-confirm', section=1, inputRows=draft['inputRows'], signature=draft['signature'])
+        checked = self.action('group-image-preview', section=1, text='第一组：刘同学、重名')
+        self.assertTrue(checked['canConfirm'])
+        self.action('group-image-confirm', section=1, inputRows=checked['inputRows'], signature=checked['signature'])
         self.assertEqual({g['label']: {m['enrollment_id'] for m in g['members']}
-                          for g in self.ws.review(1)['groups']},
-                         {'第一组': {1, 2}, '第2组': {3, 5}, '第三组': set()})
+                          for g in self.ws.review(1)['groups']}, {'第一组': {1,4}, '第三组': {3}})
 
     def test_image_rejects_repeated_assignment_and_stale_group(self):
-        draft = self.action('group-image-preview', text='第一组：刘同学\n第二组：01234561')['rows']
-        self.assertTrue(all('重复分配' in row['status'] for row in draft))
-        draft[1]['skip'] = True
-        checked = self.action('group-image-preview', rows=draft)['rows']
+        draft = self.action('group-image-preview', section=1, text='第一组：刘同学\n第二组：01234561')
+        self.assertFalse(draft['canConfirm'])
+        self.assertTrue(all('重复分配' in row['issue'] for row in draft['rows']))
+        checked = self.action('group-image-preview', section=1, text='第一组：刘同学')
         other = self.group('第三组')
         self.action('member', student=1, group=other)
-        with self.assertRaisesRegex(ValueError, '重新核对'):
-            self.action('group-image-confirm', rows=checked)
+        with self.assertRaisesRegex(ValueError, '重新预览'):
+            self.action('group-image-confirm', section=1, inputRows=checked['inputRows'], signature=checked['signature'])
 
     def test_system_pickers_decode_paths_and_handle_cancellation(self):
         with patch('archive_app.server.sys.platform', 'darwin'), patch('archive_app.server.subprocess.run') as run:

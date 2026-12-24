@@ -329,7 +329,7 @@ class Workspace:
                 student = db.execute('''INSERT INTO students(number,name) VALUES(?,?) ON CONFLICT(number)
                     DO UPDATE SET name=excluded.name RETURNING id''', (row['number'], row['name'])).fetchone()[0]
                 enrollment = db.execute('''INSERT INTO enrollments(section_id,student_id,admin_class) VALUES(?,?,?)
-                    ON CONFLICT(section_id,student_id) DO UPDATE SET admin_class=COALESCE(NULLIF(excluded.admin_class,''),enrollments.admin_class)
+                    ON CONFLICT(section_id,student_id) DO UPDATE SET admin_class=COALESCE(NULLIF(excluded.admin_class,''),enrollments.admin_class),identity_status='confirmed'
                     RETURNING id''', (section, student, row['admin_class'])).fetchone()[0]
                 details = {'sheet': row['sheet'], 'columns': row['columns']}
                 db.execute('''INSERT INTO imported_rows(source_id,enrollment_id,details) VALUES(?,?,?)
@@ -351,11 +351,15 @@ class Workspace:
         with self.connect() as db:
             task = self.task(db, task_id)
             students = self.students(db, task['offering_id'])
-            groups = [dict(row) for row in db.execute('SELECT * FROM work_groups WHERE task_id=?', (task_id,))]
+            from .folder_groups import formal_students
+            formal_ids={person['id'] for section in {student['section_id'] for student in students}
+                        for person in formal_students(self,db,task,section)}
+            for student in students:student['formalRoster']=student['id'] in formal_ids
+            groups = [dict(row) for row in db.execute('SELECT g.*,scope.section_id saved_section FROM work_groups g LEFT JOIN group_section_scope scope ON scope.group_id=g.id WHERE task_id=?', (task_id,))]
             groups.sort(key=lambda g: (group_number(g['label']) or 999, g['label']))
             for group in groups:
                 identity=group['identity'].split(':',2)
-                group['section_id']=int(identity[1]) if identity[0]=='class' and len(identity)>1 and identity[1].isdigit() else None
+                group['section_id']=group.pop('saved_section') or (int(identity[1]) if identity[0]=='class' and len(identity)>1 and identity[1].isdigit() else None)
                 group['members'] = [dict(row) for row in db.execute('SELECT enrollment_id,expected FROM group_members WHERE group_id=?', (group['id'],))]
                 group['issues'] = [dict(row) for row in db.execute('SELECT identifier,reason FROM group_issues WHERE group_id=?', (group['id'],))]
             files = [decoded(row, 'metadata') for row in db.execute('SELECT * FROM work_files WHERE task_id=? ORDER BY name,id', (task_id,))]

@@ -893,7 +893,9 @@ function reviewPage(){
   const studentRow=(s,g=0)=>`<button class="list-button ${g?'indent':''} ${student?.id===s.id?'active':''}" data-action="select-student" data-id="${s.id}" data-group="${g}"><span><strong>${safe(s.name)}</strong></span>${graded.has(s.id)?tag('已评','good'):''}</button>`;
   const filtered=s=>s&&(!state.section||s.section_id===state.section);
   const groups=data.groups.filter(g=>!state.section||g.section_id===state.section||g.members.some(m=>filtered(byId.get(m.enrollment_id))));
-  const independent=data.students.filter(s=>!memberIds.has(s.id)&&filtered(s));
+  const formalSections=new Set(data.students.filter(s=>s.formalRoster).map(s=>s.section_id));
+  const visibleStudent=s=>filtered(s)&&(memberIds.has(s.id)||s.formalRoster||!formalSections.has(s.section_id));
+  const independent=data.students.filter(s=>!memberIds.has(s.id)&&visibleStudent(s));
   const reviewFile=files.find(f=>f.id===state.file) || (student&&files.find(f=>f.enrollment_id===student.id)) || files.find(f=>f.kind==='视频') || files[0];
   const selectedCount=group?group.members.filter(m=>graded.has(m.enrollment_id)).length:0;
   const contextLabel=student?`${student.name} · ${student.section_code}`:group?.label||'';
@@ -903,7 +905,7 @@ function reviewPage(){
     const {duration,width,height}=reviewFile.metadata;
     previewDetail=[duration?`${Math.floor(duration/60)} 分 ${Math.floor(duration%60)} 秒`:'',width&&height?`${width} × ${height}`:''].filter(Boolean).join(' · ');
   }
-  return config+tools+`<div class="review-grid unified-review">`+`<section class="panel">${header('小组与学生',`${groups.length} 组 · ${data.students.filter(filtered).length} 人`)}<div class="queue">${groups.map(g=>{
+  return config+tools+`<div class="review-grid unified-review">`+`<section class="panel">${header('小组与学生',`${groups.length} 组 · ${data.students.filter(visibleStudent).length} 人`)}<div class="queue">${groups.map(g=>{
     const members=g.members.map(m=>byId.get(m.enrollment_id)).filter(filtered);
     const selected=group?.id===g.id;
 
@@ -1352,13 +1354,45 @@ function groupDialog(groupId=0){
   if(!state.section)return chooseReviewClass('groups');
   const people=state.review.students.filter(item=>item.section_id===state.section);
   const ids=new Set(people.map(item=>item.id));
-  const groups=state.review.groups.filter(group=>group.members.some(member=>ids.has(member.enrollment_id)));
+  const groups=state.review.groups.filter(group=>group.section_id===state.section||group.members.some(member=>ids.has(member.enrollment_id)));
   const group=groups.find(item=>item.id===groupId);
   const selected=new Set(group?.members.map(item=>item.enrollment_id)||[]);
-  showDialog('管理分组',`<div class="toolbar">${groups.map(item=>btn(item.label,'group-edit-members',{data:`data-id="${item.id}"`})).join('')}${btn('新建小组','group-edit-members')}</div>
+  const assigned=groups.reduce((count,item)=>count+item.members.filter(m=>ids.has(m.enrollment_id)).length,0);
+  const rows=people.filter(person=>person.formalRoster||selected.has(person.id));
+  const removeButton=(label,operation,groupId=0,studentId=0,disabled=false)=>btn(label,'group-remove-members',{
+    className:'small',data:`data-operation="${operation}" data-group="${groupId}" data-id="${studentId}" ${disabled?'disabled':''}`});
+  showDialog('管理分组',`<div class="toolbar">${groups.map(item=>btn(item.label,'group-edit-members',{data:`data-id="${item.id}"`})).join('')}${btn('新建小组','group-edit-members')}
+    ${removeButton('清空本班分组名单','section',0,0,!assigned)}</div>
     ${form('group-members-save',`<input type="hidden" name="group" value="${group?.id||''}">`+field('label','小组名称',group?.label||'','required')+
-    `<div class="table-wrap field-stack">${people.map(person=>`<label><input type="checkbox" name="members" value="${person.id}" ${selected.has(person.id)?'checked':''}> ${safe(studentLabel(person))}</label>`).join('')}</div>`,group?'保存小组':'建立小组')}
-    <hr class="divider">${form('group-names-preview',textArea('text','粘贴分组名单','',4,'第一组：张三、李四'),'预览名单')}`,true);
+    (group?`<div class="actions">${removeButton('清空本组成员','group',group.id,0,!selected.size)}</div>`:'')+
+    `<div class="table-wrap field-stack">${rows.map(person=>`<div class="actions"><label><input type="checkbox" name="members" value="${person.id}" ${selected.has(person.id)?'checked':''}> ${safe(studentLabel(person))}${person.formalRoster?'':tag('待核对','warn')}</label>${selected.has(person.id)?removeButton('移除','member',group.id,person.id):''}</div>`).join('')||empty('请先在课程管理导入正式学生名单。')}</div>`,group?'保存小组':'建立小组')}
+    <hr class="divider">${form('group-names-preview',
+      `<p class="subtle">完整名单确认后将覆盖当前教学班的分组成员。核对学号、姓名和重复分组后方可保存。</p>`+
+      textArea('text','粘贴完整分组名单',pastedGroupText,4,'第一组：张三、李四 或 学号 姓名')+
+      `<label class="label"><span>或选择含组别、学号及姓名的 Excel / CSV 名单</span><input type="file" name="file" accept=".xls,.xlsx,.csv,.tsv"></label>`,'预览覆盖名单')}`,true);
+}
+async function refreshGroupReview(){
+  state.draft=null;
+  filmDraft=null;
+  await loadReview();
+  if(state.student){
+    state.group=state.review.groups.find(g=>g.members.some(m=>m.enrollment_id===state.student))?.id||0;
+  }
+  draw();
+}
+let groupNamesDraft;
+function groupNamesPreview(result){
+  const rows=result.rows.map((row,i)=>`<tr><td>${safe(row.label)}</td><td>${safe(row.name)}</td><td>${safe(row.number||'')}</td>
+    <td>${row.issue?tag(row.issue,'warn'):tag('匹配成功','good')}</td>
+    <td>${row.resolvable?select('choice-'+i,'选择同名学生',option('','请选择')+
+      row.candidates.map(person=>option(person.id,studentLabel(person))).join(''),''):safe(row.candidates.length===1?studentLabel(row.candidates[0]):'')}</td></tr>`).join('');
+  const contents=`<p class="callout ${result.conflicts?'warn':''} small">旧名单 ${result.previous} 人，已明确匹配 ${result.matched} 人，新增 ${result.added} 人，移组 ${result.moved} 人，待移除（含待核对成员） ${result.removed} 人，冲突 ${result.conflicts} 条。</p>
+    <div class="table-wrap"><table><thead><tr><th>小组</th><th>姓名</th><th>学号</th><th>核对结果</th><th>正式名册</th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${result.removedStudents.length?`<details><summary>核对待移除成员（${result.removedStudents.length} 人）</summary><p>${result.removedStudents.map(p=>safe(p.name+' '+(p.number||''))).join('、')}</p></details>`:''}`;
+  const back=btn('返回修改名单','group-names-back');
+  showDialog('核对并覆盖分组名单',`<form data-form="group-names-confirm"><div class="field-stack">${contents}
+    ${result.canConfirm?'<p class="subtle">确认后覆盖本班原分组名单，已移除成员的历史成绩和文件保留。</p>':'<p class="callout warn small">请修正全部冲突后再覆盖，当前旧名单仍保留。</p>'}
+    <div class="form-error" role="alert"></div></div><div class="form-actions">${back}<button type="submit" class="button primary" ${result.canConfirm?'':'disabled'}>确认覆盖</button></div></form>`,true);
 }
 function chooseReviewClass(next){
   showDialog('选择教学班',form('review-class-pick',`<input type="hidden" name="next" value="${next}">`+
@@ -1916,42 +1950,23 @@ async function handleButton(button){
       $$('[data-form="folder-group-confirm"] input[type=checkbox]').forEach(c=>c.checked=action==='folder-all');return;
     case 'folder-member':
       readFolderGroupEdits();folderGroupDraft.groups[number].members.push({key:'manual-'+Date.now(),name:'',number:'',section:folderGroupDraft.section});return folderGroupView();
-    case 'groups': return groupDialog();
+    case 'groups':
+      if($('#film-panel')&&!await saveFilm())return;
+      if(!await flushReviewScore()||!leaveDraft())return;
+      pastedGroupText='';
+      return groupDialog();
     case 'group-edit-members': return groupDialog(number||0);
-    case 'work-match-groups':
-      if(!await flushReviewScore())return;
-      return state.section?folderGroupStart():chooseReviewClass('match');
-    case 'work-picker-select-all':
-      $$('input[name="paths"]',button.closest('form')).forEach(input=>{input.checked=true;});
-      return;
-    case 'work-choose': {
-      const {paths}=await api('pick-work-folders',{});
-      if(!paths.length||!button.isConnected)return;
-      const result=await api('work-picker-list',{paths});
-      return showDialog('选择作品',form('work-picker-confirm',
-        `<input type="hidden" name="append" value="${button.dataset.append||''}"><div class="table-wrap field-stack">`+
-        result.items.map(item=>`<label style="padding-left:${item.depth*14}px"><input type="checkbox" name="paths" value="${safe(item.path)}"> ${item.directory?'📁 ':''}${safe(item.name)}</label>`).join('')+'</div>','加入所选作品').replace('<button class="button primary" type="submit">',
-          btn('全选','work-picker-select-all')+'<button class="button primary" type="submit">'),true);
+    case 'group-names-back': return groupDialog();
+    case 'group-remove-members': {
+      const {operation}=button.dataset,group=Number(button.dataset.group);
+      const label=operation==='section'?'清空当前教学班的全部分组关系':
+        operation==='group'?'清空本组的全部成员':'移除当前学生的分组关系';
+      if(!confirm(label+'？原始作品及历史评分会保留。'))return;
+      const result=await api('group-members-remove',{task:state.task,section:state.section,operation,group,student:number});
+      await refreshGroupReview();
+      groupDialog(group);
+      return message(`已移除 ${result.removed} 名学生的分组关系`);
     }
-    case 'review-retry': return flushReviewScore();
-    case 'review-next': if(await flushReviewScore()&&leaveDraft()){advanceStudent();draw();}return;
-    case 'work-audit': {
-      const groups=new Set(reviewClassGroups().map(g=>g.id));
-      const paths=state.review.files.filter(f=>f.available&&(!f.group_id||groups.has(f.group_id)||
-        state.review.groups.some(g=>g.id===f.group_id&&!g.section_id))).map(f=>f.path);
-      return workSelectionPreview(paths,state.task,button);
-    }
-    case 'files': return state.section?filesDialog():chooseReviewClass('files');
-    case 'work-paths': return showDialog('粘贴作品文件或文件夹路径',form('work-paths',
-      `<input type="hidden" name="append" value="${button.dataset.append||''}">`+textArea('paths','每行一个文件或文件夹的完整路径，文件夹会读取所有子目录','',6),'预览匹配').replace('data-action="close"',button.dataset.append?'data-action="work-select-back"':'data-action="close"'));
-    case 'work-select-back': return workSelectionView();
-    case 'work-select-done': workSelection=null;return filesDialog('all');
-    case 'work-select-all':
-    case 'work-select-none':
-      for(const row of workSelection.rows)if(!row.saved)row.selected=action==='work-select-all';
-      return workSelectionView();
-    case 'work-select-page': workSelection.page=number;return workSelectionView();
-    case 'work-select-recheck': return workSelectionRecheck();
     case 'pick-work-folders':
     case 'pick-work-files': {
       const task=state.task;
@@ -2075,21 +2090,26 @@ async function submitForm(target, submitter){
       if(state.review.groups.some(item=>item.id!==group&&item.members.some(m=>members.includes(m.enrollment_id)))&&
          !confirm('部分成员已有小组。确认移组并移动个人报告？'))return;
       const saved=await api(type,{task:state.task,section:state.section,group,label:value('label'),members});
-      await loadReview();draw();return groupDialog(saved.id);
+      await refreshGroupReview();return groupDialog(saved.id);
     }
     case 'group-names-preview': {
       pastedGroupText=value('text');
-      const {rows}=await api(type,{task:state.task,section:state.section,text:pastedGroupText});
-      return showDialog('核对分组名单',form('group-names-confirm',rows.map((row,i)=>
-        `<p>${safe(row.label)} · ${safe(row.name)} · ${row.candidates.length?'已有成员':'将建立待核对成员'}</p>`+
-        (row.candidates.length>1?select('choice-'+i,'选择同名成员',option('','请选择')+
-          row.candidates.map(person=>option(person.id,studentLabel(person))).join('')):'')).join('')+
-        '<p>确认后，已有分组的成员及其个人报告会随名单调整。</p>','确认名单'),true);
+      const file=values.get('file');
+      if(Boolean(file?.size)===Boolean(pastedGroupText))throw new Error('请在完整名单文字或表格中选择一种来源。');
+      if(file?.size>8*1024*1024)throw new Error('名单文件最大支持 8 MB。');
+      const draft={task:state.task,section:state.section,...(file?.size?
+        {name:file.name,content:await readUpload(file)}:{text:pastedGroupText})};
+      const result=await api(type,draft);
+      if(!target.isConnected||!dialog.open)return;
+      groupNamesDraft={...draft,signature:result.signature};
+      return groupNamesPreview(result);
     }
     case 'group-names-confirm': {
       const choices=Object.fromEntries([...values].filter(([key])=>key.startsWith('choice-')).map(([key,id])=>[key.slice(7),+id]));
-      await api(type,{task:state.task,section:state.section,text:pastedGroupText,choices});
-      await loadReview();draw();return groupDialog();
+      await api(type,{...groupNamesDraft,choices});
+      pastedGroupText='';groupNamesDraft=null;
+      await refreshGroupReview();groupDialog();
+      return message('本班分组名单已覆盖');
     }
     case 'folder-group-read': {
       const section=Number(value('section'));
@@ -2322,7 +2342,7 @@ async function submitForm(target, submitter){
     case 'source': await api(type,{path:value('path'),kind:value('kind'),offering:optionalId('offering')});status='已登记本地资料';break;
     case 'scan': return workSelectionPreview([value('path'),...value('multiple').split('\n').map(s=>s.trim())].filter(Boolean),state.task,target);
     case 'group': await api(type,{task:state.task,label:value('label')});await loadReview();status='小组已创建';break;
-    case 'group-import': result=await api(type,{task:state.task,path:value('path'),text:value('text')});await loadReview();status=`已匹配 ${result.matched||0} 条，待确认 ${(result.unmatched||0)+(result.ambiguous||0)} 条`;break;
+    case 'group-import': throw new Error('请从管理分组的名单预览入口导入。');
     case 'member': await api(type,{task:state.task,group:optionalId('group'),student:optionalId('student')});if(state.student===optionalId('student'))state.group=optionalId('group')||0;await loadReview();status='学生分组已保存';break;
     case 'file-match': await api(type,{task:state.task,file:optionalId('file'),group:optionalId('group'),student:optionalId('student')});await loadReview();status='文件关联已保存';break;
     case 'score-number': {

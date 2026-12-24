@@ -17,12 +17,13 @@ NAME_TOKEN = re.compile(r'[\u3400-\u9fff·]+')
 def section_groups(db,task,section):
     if not db.execute('SELECT 1 FROM sections WHERE id=? AND offering_id=?',(section,task['offering_id'])).fetchone():
         raise ValueError('请选择当前课程的教学班。')
-    return [dict(row) for row in db.execute("""SELECT g.* FROM work_groups g WHERE task_id=?
+    return [dict(row) for row in db.execute("""SELECT g.* FROM work_groups g LEFT JOIN group_section_scope scope ON scope.group_id=g.id
+        WHERE task_id=? AND (scope.section_id IS NULL OR scope.section_id=?)
         AND (identity NOT LIKE 'class:%' OR identity LIKE ?)
         AND NOT EXISTS (SELECT 1 FROM group_members m JOIN enrollments e ON e.id=m.enrollment_id
                         WHERE m.group_id=g.id AND e.section_id<>?)
-        AND (identity LIKE ? OR EXISTS(SELECT 1 FROM group_members m WHERE m.group_id=g.id))""",
-        (task['id'],f'class:{section}:%',section,f'class:{section}:%'))]
+        AND (scope.section_id=? OR identity LIKE ? OR EXISTS(SELECT 1 FROM group_members m WHERE m.group_id=g.id))""",
+        (task['id'],section,f'class:{section}:%',section,section,f'class:{section}:%'))]
 
 
 def review_roster(ws, db, task):
@@ -328,42 +329,17 @@ def reviewed_groups(rows, students, groups, memberships):
 
 
 def group_image(ws, data, commit=False):
-    with ws.connect() as db:
-        if commit:
-            db.execute('BEGIN IMMEDIATE')
-        task = ws.task(db, data['task'])
-        students, groups, memberships = review_roster(ws, db, task)
-        if 'text' in data and not commit:
-            source = clean(data['text'])
-            if len(source) > 50_000:
-                raise ValueError('识别文本过长，请分批导入。')
-            rows = recognize_group_rows(source, students)
-        else:
-            rows = data['rows']
-        if not isinstance(rows, list) or len(rows) > 600:
-            raise ValueError('一次最多核对 600 条组员记录，请分批导入。')
-        checked = reviewed_groups(rows, students, groups, memberships)
-        if not commit:
-            return {'rows': checked}
-        selected = [row for row in checked if not row['skip']]
-        if not selected or any(row['status'] != '可导入' for row in selected):
-            raise ValueError('请重新核对名单，修正或跳过待核对条目后再导入。')
-        if any(row['previous'] != requested.get('previous') or row['group'] != requested.get('group')
-               for row, requested in zip(checked, rows) if not row['skip']):
-            raise ValueError('已有分组已变化，请重新核对后再导入。')
-        roster = {student['id']: student for student in students}
-        for row in selected:
-            label = row['label']
-            candidates = matching_groups(groups, label)
-            if len(candidates) > 1:
-                raise ValueError(f'{label} 对应多个小组，请使用完整组名。')
-            if candidates:
-                group = candidates[0]['id']
-            else:
-                group = ws.group(db, task['id'], label, 'list:' + label)
-                groups.append(dict(id=group, label=label))
-            student = row['student']
-            ws.set_member(db, task['id'], group, student, True)
-            for identifier in {roster[student]['number'], roster[student]['name']}:
-                ws.clear_group_issue(db, task['id'], identifier)
-        return {'matched': len(selected), 'skipped': len(checked) - len(selected)}
+    from . import folder_groups
+    if not data.get('section'):
+        raise ValueError('请先选择当前教学班。')
+    if 'text' in data and not commit:
+        source = clean(data['text'])
+        if len(source) > 50_000:
+            raise ValueError('识别文本过长。')
+        with ws.connect() as db:
+            task = ws.task(db, data['task'])
+            people = folder_groups.formal_students(ws, db, task, int(data['section']))
+        rows = recognize_group_rows(source, people)
+    else:
+        rows = data.get('inputRows', data.get('rows'))
+    return folder_groups.replace_group_rows(ws, data, rows, commit)
