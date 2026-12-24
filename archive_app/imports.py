@@ -210,11 +210,11 @@ ROSTER_ALIASES = {'number': ('学号', '学号/工号', '学号(工号)', '学�
                   'admin_class': ('班级', '行政班级', '行政班', '专业班级')}
 
 
-def roster(path):
+def roster(path, strict=False):
     result = []
     for sheet, rows in sheets(path):
         for row, extra in records(rows, ROSTER_ALIASES, ('number', 'name')):
-            if row['number'] and row['name']:
+            if (row['number'] and row['name']) or (strict and (row['number'] or row['name'])):
                 result.append({**row, 'sheet': sheet, 'columns': extra})
     if not result:
         raise ValueError('找不到带学号和姓名的记录。')

@@ -277,9 +277,9 @@ class Workspace:
             for offering in offerings:
                 offering['plan'] = json.loads(offering['plan'] or '{}')
                 offering['sections'] = [decoded(row, 'admin_classes') for row in db.execute('''SELECT s.*,p.id project_id,p.directory,
-                    (SELECT count(*) FROM enrollments e WHERE e.section_id=s.id AND e.identity_status='confirmed') enrolled,
+                    (SELECT count(*) FROM enrollments e WHERE e.section_id=s.id AND e.identity_status='confirmed' AND e.id NOT IN (SELECT enrollment_id FROM roster_removed)) enrolled,
                     (SELECT count(DISTINCT x.enrollment_id) FROM scores x JOIN enrollments e ON e.id=x.enrollment_id
-                     JOIN tasks t ON t.id=x.task_id WHERE e.section_id=s.id AND t.kind='期末作品') graded
+                     JOIN tasks t ON t.id=x.task_id WHERE e.section_id=s.id AND e.id NOT IN (SELECT enrollment_id FROM roster_removed) AND t.kind='期末作品') graded
                     FROM sections s LEFT JOIN projects p ON p.section_id=s.id
                     AND NOT EXISTS(SELECT 1 FROM archive_removed_projects r WHERE r.project_id=p.id)
                     WHERE s.offering_id=? ORDER BY s.code''', (offering['id'],))]
@@ -339,7 +339,7 @@ class Workspace:
     def students(self, db, offering):
         return [dict(row) for row in db.execute('''SELECT e.*,s.number,s.name,c.code section_code,c.name section_name
                 FROM enrollments e JOIN students s ON s.id=e.student_id JOIN sections c ON c.id=e.section_id
-                WHERE c.offering_id=? ORDER BY c.code,s.number''', (offering,))]
+                WHERE c.offering_id=? AND e.id NOT IN (SELECT enrollment_id FROM roster_removed) ORDER BY c.code,s.number''', (offering,))]
 
     def task(self, db, task_id):
         task = db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
@@ -360,7 +360,7 @@ class Workspace:
             for group in groups:
                 identity=group['identity'].split(':',2)
                 group['section_id']=group.pop('saved_section') or (int(identity[1]) if identity[0]=='class' and len(identity)>1 and identity[1].isdigit() else None)
-                group['members'] = [dict(row) for row in db.execute('SELECT enrollment_id,expected FROM group_members WHERE group_id=?', (group['id'],))]
+                group['members'] = [dict(row) for row in db.execute('SELECT enrollment_id,expected FROM group_members WHERE group_id=? AND enrollment_id NOT IN (SELECT enrollment_id FROM roster_removed)', (group['id'],))]
                 group['issues'] = [dict(row) for row in db.execute('SELECT identifier,reason FROM group_issues WHERE group_id=?', (group['id'],))]
             files = [decoded(row, 'metadata') for row in db.execute('SELECT * FROM work_files WHERE task_id=? ORDER BY name,id', (task_id,))]
             for file in files:
@@ -519,7 +519,7 @@ class Workspace:
     def validate_target(self, db, task, group, enrollment):
         if group is not None and not db.execute('SELECT 1 FROM work_groups WHERE id=? AND task_id=?', (group, task['id'])).fetchone():
             raise ValueError('小组不在当前任务中。')
-        if enrollment is not None and not db.execute('SELECT 1 FROM enrollments e JOIN sections s ON s.id=e.section_id WHERE e.id=? AND s.offering_id=?', (enrollment, task['offering_id'])).fetchone():
+        if enrollment is not None and not db.execute('SELECT 1 FROM enrollments e JOIN sections s ON s.id=e.section_id WHERE e.id=? AND s.offering_id=? AND e.id NOT IN (SELECT enrollment_id FROM roster_removed)', (enrollment, task['offering_id'])).fetchone():
             raise ValueError('学生不在当前课程名册中。')
 
     def save_score(self, task_id, data):

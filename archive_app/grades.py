@@ -137,7 +137,7 @@ def gradebook(ws, section_id):
         rule = dict(saved_rule) if saved_rule else DEFAULT_ATTENDANCE_RULE
         students = db.execute('''SELECT e.id,s.number,s.name,e.admin_class,g.attendance,g.assignments,g.participation
             FROM enrollments e JOIN students s ON s.id=e.student_id LEFT JOIN grade_inputs g ON g.enrollment_id=e.id
-            WHERE e.section_id=? AND e.identity_status='confirmed' ORDER BY s.number''', (section_id,)).fetchall()
+            WHERE e.section_id=? AND e.identity_status='confirmed' AND e.id NOT IN (SELECT enrollment_id FROM roster_removed) ORDER BY s.number''', (section_id,)).fetchall()
         sign_ins = defaultdict(list)
         overrides = defaultdict(dict)
         for row in db.execute('''SELECT a.* FROM attendance_overrides a JOIN enrollments e ON e.id=a.enrollment_id
@@ -216,7 +216,7 @@ def save_inputs(ws, section, updates):
         raise ValueError('没有需要保存的成绩修改。')
     with ws.connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        enrolled = {row[0] for row in db.execute('SELECT id FROM enrollments WHERE section_id=?', (section,))}
+        enrolled = {row[0] for row in db.execute('SELECT id FROM enrollments WHERE section_id=? AND id NOT IN (SELECT enrollment_id FROM roster_removed)', (section,))}
         for update in updates:
             if not isinstance(update, dict) or update.get('student') not in enrolled or update.get('field') not in PROCESS_FIELDS:
                 raise ValueError('成绩项或学生不在当前教学班登记表中。')

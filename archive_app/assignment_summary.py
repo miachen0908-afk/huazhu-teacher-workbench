@@ -57,7 +57,7 @@ def read_summary(ws, section_id):
         students = db.execute('''SELECT e.id,s.number,s.name,COALESCE(a.comment,'') comment, h.enrollment_id IS NULL AS included FROM enrollments e
             JOIN students s ON s.id=e.student_id LEFT JOIN assignment_summaries a ON a.enrollment_id=e.id
             LEFT JOIN assignment_hidden_students h ON h.enrollment_id=e.id
-            WHERE e.section_id=? ORDER BY s.number''', (section_id,)).fetchall()
+            WHERE e.section_id=? AND e.id NOT IN (SELECT enrollment_id FROM roster_removed) ORDER BY s.number''', (section_id,)).fetchall()
         scores = defaultdict(dict)
         for row in db.execute('''SELECT x.enrollment_id,x.task_id,x.score,x.rubric,x.appraisal,x.teacher_note
             FROM scores x JOIN enrollments e ON e.id=x.enrollment_id JOIN tasks t ON t.id=x.task_id
@@ -85,7 +85,7 @@ def edit_roster(ws, section_id, data):
         db.execute('BEGIN IMMEDIATE')
         if not db.execute('SELECT 1 FROM sections WHERE id=?', (section_id,)).fetchone():
             raise ValueError('找不到该教学班。')
-        students = {row[0] for row in db.execute('SELECT id FROM enrollments WHERE section_id=?', (section_id,))}
+        students = {row[0] for row in db.execute('SELECT id FROM enrollments WHERE section_id=? AND id NOT IN (SELECT enrollment_id FROM roster_removed)', (section_id,))}
         if set(data.get('original', [])) != students or not set(selected) <= students:
             raise ValueError('本班名单已变化，请重新打开编辑。')
         number = str(data.get('number', '')).strip()
@@ -135,7 +135,7 @@ def change_column_in_db(ws, db, section_id, task_id, data):
     reference['rubric'] = db.execute('SELECT rubric FROM tasks WHERE id=?', (task_id,)).fetchone()[0]
     if data.get('revision') != column_revision(db, section_id, reference):
         raise ValueError('该列成绩已变化，请刷新后重试。')
-    students = {row[0] for row in db.execute('SELECT id FROM enrollments WHERE section_id=?', (section_id,))}
+    students = {row[0] for row in db.execute('SELECT id FROM enrollments WHERE section_id=? AND id NOT IN (SELECT enrollment_id FROM roster_removed)', (section_id,))}
     if data.get('operation') == 'delete':
         for enrollment in students:
             remove_person_score(db, task_id, enrollment)

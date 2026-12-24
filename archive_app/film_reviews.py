@@ -32,7 +32,7 @@ def sync_member_scores(ws, db, task_id, group_id, official, revision):
     updated = []
     rows = db.execute("""SELECT s.* FROM scores s JOIN group_members m
         ON m.enrollment_id=s.enrollment_id
-        WHERE s.task_id=? AND m.group_id=?""", (task_id, group_id)).fetchall()
+        WHERE s.task_id=? AND m.group_id=? AND s.enrollment_id NOT IN (SELECT enrollment_id FROM roster_removed)""", (task_id, group_id)).fetchall()
     for row in rows:
         snapshot = json.loads(row['rubric'])
         adjustment = snapshot.get('film_adjustment')

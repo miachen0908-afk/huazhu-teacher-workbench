@@ -373,7 +373,7 @@ function coursesPage(){
   const weight=(value)=>value===null||value===undefined?'待确认':`${natural(value)}%`;
   return title('课程管理','维护教学班、学生名单、考核方案和评分标准。',btn('导入课表','schedule',{glyph:'upload'}))+
     `<div class="course-layout"><section class="panel">${header('本学期课程')}<div>${courses.map(o=>`<button class="list-button ${o.id===course.id?'active':''}" data-action="choose-course" data-id="${o.id}"><span><strong>${safe(o.name)}</strong><small>${safe(o.code)} · ${o.sections.length} 个教学班</small></span>${icon('chevron')}</button>`).join('')}</div></section><div>`+
-    `<section class="panel">${header(course.name,`${course.code} · ${[course.teacher,course.department,course.assessment].filter(Boolean).join(' · ')}`,`<div class="actions">${btn('批量填写班级材料','material-batch',{className:'small',glyph:'file',data:`data-id="${course.id}"`})}${btn('去评阅','review-course',{className:'small',glyph:'review',data:`data-id="${course.id}"`})}</div>`)}<div class="table-wrap"><table><thead><tr><th>教学班</th><th>实际 / 课表</th><th>操作</th></tr></thead><tbody>${course.sections.map(s=>`<tr><td><span class="row-title">${safe(s.code)}</span><span class="row-sub">${safe(s.name)}</span></td><td>${s.enrolled} / ${s.expected??'—'}${s.expected!==null && s.enrolled!==s.expected?'<span class="row-sub">待核对</span>':''}</td><td><div class="actions">${btn('查看名单','roster-show',{className:'small',data:`data-id="${s.id}"`})}${btn('导入','roster',{className:'small',data:`data-id="${s.id}"`})}${btn('计算成绩','grade-section',{className:'small',data:`data-id="${s.id}"`})}</div></td></tr>`).join('')}</tbody></table></div></section>`+
+    `<section class="panel">${header(course.name,`${course.code} · ${[course.teacher,course.department,course.assessment].filter(Boolean).join(' · ')}`,`<div class="actions">${btn('批量填写班级材料','material-batch',{className:'small',glyph:'file',data:`data-id="${course.id}"`})}${btn('去评阅','review-course',{className:'small',glyph:'review',data:`data-id="${course.id}"`})}</div>`)}<div class="table-wrap"><table><thead><tr><th>教学班</th><th>实际 / 课表</th><th>操作</th></tr></thead><tbody>${course.sections.map(s=>`<tr><td><span class="row-title">${safe(s.code)}</span><span class="row-sub">${safe(s.name)}</span></td><td>${s.enrolled} / ${s.expected??'—'}${s.expected!==null && s.enrolled!==s.expected?'<span class="row-sub">待核对</span>':''}</td><td><div class="actions">${btn('管理名单','roster-show',{className:'small',data:`data-id="${s.id}"`})}${btn('覆盖导入','roster',{className:'small',data:`data-id="${s.id}"`})}${btn('计算成绩','grade-section',{className:'small',data:`data-id="${s.id}"`})}</div></td></tr>`).join('')}</tbody></table></div></section>`+
     `<section class="panel">${header('课程考核方案',plan.method || '待设置考核方式',btn('编辑方案','plan',{className:'small'}))}<div class="panel-body"><div class="details-grid"><div><span>过程成绩</span><b>${weight(plan.process)}</b></div><div><span>期末成绩</span><b>${weight(plan.final)}</b></div><div><span>考勤 / 作业 / 课堂表现</span><b>${[plan.attendance,plan.assignments,plan.participation].map(weight).join(' / ')}</b></div><div><span>方案依据</span><b>${course.plan_source?'已登记':'—'}</b></div></div>${plan.notes?`<p class="subtle section-gap">${safe(plan.notes)}</p>`:''}</div></section>`+
     `<section class="panel">${header('考核任务与评分标准','平时作业和期末作品分别保存规则和成绩。',`<div class="actions">${btn('新建任务','task-edit',{className:'small',glyph:'plus'})}</div>`)}${course.tasks.length?`<div class="table-wrap"><table><thead><tr><th>任务</th><th>评分方式</th><th>操作</th></tr></thead><tbody>${course.tasks.map(t=>`<tr><td><span class="row-title">${safe(t.title)}</span><span class="row-sub">${safe(t.kind)}${t.document_name?` · ${safe(t.document_name)}`:''}</span></td><td>${safe(t.mode)}<span class="row-sub">${t.rubric.levels.length} 个等级 · ${t.rubric.dimensions.length} 个维度</span>${t.kind==='期末作品'?`<span class="row-sub">${[t.rubric.film&&'已设置成片标准',t.rubric.report&&'已设置报告标准'].filter(Boolean).join(' · ')||'可设置成片和报告标准'}</span>`:''} </td><td><div class="actions">${btn('编辑评分标准','task-edit',{className:'small',data:`data-id="${t.id}"`})}${btn(t.kind==='平时作业'?'查看点评表':'前往评阅','task-review',{className:'small',data:`data-id="${t.id}"`})}</div></td></tr>`).join('')}</tbody></table></div>`:empty('暂无考核任务。')}</section></div></div>`;
 }
@@ -1860,12 +1860,15 @@ async function handleButton(button){
     }
     case 'roster': {
       const section=sectionBy(number);
-      return showDialog('导入学生名单',form('roster-import',`<input type="hidden" name="section" value="${number}"><p>${safe(section.code+' '+section.name)}</p>${rawInput('students',number)}<p class="subtle">支持正式名单或学习通签到明细。记录按学号合并，签到原始列随来源保留。</p>`,'导入名单'));
+      return showDialog('覆盖导入学生名单',form('roster-preview',`<input type="hidden" name="section" value="${number}"><p>${safe(section.code+' '+section.name)}</p>${rawInput('students',number)}<p class="subtle">选择正式名单，预览新增、保留和移出人员。</p>`,'预览名单'));
     }
-    case 'roster-show': {
-      const o=offering(), section=sectionBy(number);
-      const response=await api(`roster?offering=${o.id}&section=${number}`);
-      return showDialog(`${section.code} · 学生名单`,`<p class="subtle">名单 ${response.length} 人${section.expected===null?'':`，课表记录 ${section.expected} 人`}。</p><div class="table-wrap section-gap"><table><thead><tr><th>学号</th><th>姓名</th><th>行政班</th></tr></thead><tbody>${response.map(s=>`<tr><td>${safe(s.number)}</td><td>${safe(s.name)}</td><td>${safe(s.admin_class||'—')}</td></tr>`).join('')}</tbody></table></div>${response.length?'':empty('暂无学生。')}`,true);
+    case 'roster-show': return courseRosterDialog(number);
+    case 'roster-remove': {
+      const section=Number(button.dataset.section);
+      if(!confirm(`将「${button.dataset.name}」移出本班名册？已有记录将保留。`))return;
+      await api('roster-remove',{section,student:number});
+      await reload();draw();
+      return courseRosterDialog(section);
     }
     case 'plan': return planDialog();
     case 'task-edit':
@@ -2010,6 +2013,15 @@ function advanceStudent(){
     state.student=queue[i+1].student.id;state.group=queue[i+1].group;state.file=0;
   }
 }
+async function courseRosterDialog(id){
+  const section=sectionBy(id);
+  const people=await api(`roster?offering=${section.offer.id}&section=${id}`);
+  const rows=people.map(person=>`<tr><td>${safe(person.number)}</td><td>${safe(person.name)}</td><td>${safe(person.admin_class||'—')}</td><td>${btn('移出','roster-remove',{className:'small',data:`data-id="${person.id}" data-section="${id}" data-name="${safe(person.name)}"`})}</td></tr>`).join('');
+  showDialog(`${section.code} · 学生名单`,`<p>当前名单 ${people.length} 人</p>${btn('覆盖导入','roster',{data:`data-id="${id}"`})}
+    <div class="table-wrap section-gap"><table><thead><tr><th>学号</th><th>姓名</th><th>行政班</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${form('roster-add',`<input type="hidden" name="section" value="${id}">`+field('number','学号','','required')+field('name','姓名','','required')+field('admin_class','行政班（选填）',''),'新增学生')}`,true);
+}
+
 async function submitForm(target, submitter){
   const type=target.dataset.form;
   const values=new FormData(target);
@@ -2228,6 +2240,27 @@ async function submitForm(target, submitter){
       break;
     }
     case 'schedule-import': result=await api(type,{path:value('path'),term:value('term'),projects:values.has('projects'),selected:values.getAll('selected').map(v=>JSON.parse(v))});status=`已导入 ${result.sections} 个教学班`+(result.projects?`，归档目录已就绪`:'');break;
+    case 'roster-preview': {
+      const section=optionalId('section'), path=value('path');
+      const preview=await api(type,{section,path});
+      if(!target.isConnected||!dialog.open)return;
+      const details=(label,rows)=>`<details ${label==='移出'?'open':''}><summary>${label} ${rows.length} 人</summary><p>${rows.map(p=>safe((p.number||'')+' '+p.name)).join('、')}</p></details>`;
+      const summary=details('新增',preview.added)+details('保留',preview.kept)+details('移出',preview.removed);
+      const back=btn('返回选择名单','roster',{data:`data-id="${section}"`});
+      if(preview.issues.length)return showDialog('名单存在冲突',summary+`<ul>${preview.issues.map(issue=>`<li>${safe(issue)}</li>`).join('')}</ul>`+back,true);
+      return showDialog('确认覆盖学生名单',summary+form('roster-replace',
+        `<input type="hidden" name="section" value="${section}"><input type="hidden" name="path" value="${safe(path)}"><input type="hidden" name="signature" value="${preview.signature}"><p class="subtle">移出的学生已有记录将保留。</p>${back}`,'确认覆盖'),true);
+    }
+    case 'roster-replace':
+      result=await api(type,{section:optionalId('section'),path:value('path'),signature:value('signature')});
+      status=`已覆盖名单，共 ${result.count} 名学生`;break;
+    case 'roster-add': {
+      const section=optionalId('section');
+      await api(type,{section,number:value('number'),name:value('name'),admin_class:value('admin_class')});
+      await reload();draw();
+      await courseRosterDialog(section);
+      return message('已新增学生');
+    }
     case 'roster-import': result=await api(type,{section:optionalId('section'),path:value('path')});status=`已导入 ${result.count} 名学生`;break;
     case 'material': await api(type,{project:optionalId('project'),number:value('number'),status:value('status'),note:value('note')});status='材料状态已保存';break;
     case 'plan': await api(type,{course:offering().course_id,source:value('source'),details:Object.fromEntries(['process','final','attendance','assignments','participation','method','notes'].map(k=>[k,value(k)]))});status='考核方案已保存';break;

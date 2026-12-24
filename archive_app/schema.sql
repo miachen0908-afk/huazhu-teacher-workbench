@@ -256,3 +256,7 @@ CREATE TABLE IF NOT EXISTS individual_report_reviews (
  snapshot TEXT NOT NULL, revision INTEGER NOT NULL, saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(task_id,enrollment_id)
 );
+
+CREATE TABLE IF NOT EXISTS roster_removed (
+ enrollment_id INTEGER PRIMARY KEY REFERENCES enrollments ON DELETE CASCADE
+);

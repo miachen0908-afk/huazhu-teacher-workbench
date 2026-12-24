@@ -379,6 +379,17 @@ def application_action(ws, action, data):
         result=ws.schedule_import(path, rows, data.get('projects', True))
         result['archiveWarning']=raw_materials.import_copy(ws,path,'schedule',rows=rows)
         return result
+    if action in ('roster-preview', 'roster-replace', 'roster-add', 'roster-remove'):
+        from . import course_roster
+        section = int(data['section'])
+        if action in ('roster-preview', 'roster-replace'):
+            path = path_input(data['path'])
+            commit = action == 'roster-replace'
+            result = course_roster.change(ws, section, 'replace', path=path, data=data, commit=commit)
+            if commit:
+                result['archiveWarning'] = raw_materials.import_copy(ws, path, 'students', section=section)
+            return result
+        return course_roster.change(ws, section, action.removeprefix('roster-'), data=data, commit=True)
     if action == 'roster-import':
         path=path_input(data['path'])
         result=ws.roster_import(data['section'], path)

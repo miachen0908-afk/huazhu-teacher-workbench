@@ -128,6 +128,8 @@ def confirm(ws,data):
                     found=db.execute('SELECT e.id,s.name FROM students s JOIN enrollments e ON e.student_id=s.id WHERE e.section_id=? AND '+('s.number=?' if number else 's.number IS NULL AND s.name=?'),(section,number or name)).fetchall()
                     if len(found)>1:raise ValueError('存在同名待核对成员，请先选择已有成员。')
                     if found:
+                        if db.execute('SELECT 1 FROM roster_removed WHERE enrollment_id=?', (found[0]['id'],)).fetchone():
+                            raise ValueError('学生已移出正式名册，请先在课程管理恢复。')
                         if number and found[0]['name']!=name:raise ValueError('姓名与已有学号冲突。')
                         enrollment=found[0]['id']
                     else:
@@ -173,7 +175,7 @@ def scope_group(db, group, section):
 def section_memberships(db, task, section):
     return {r['enrollment_id']: r['group_id'] for r in db.execute("""SELECT m.enrollment_id,m.group_id
         FROM group_members m JOIN work_groups g ON g.id=m.group_id
-        JOIN enrollments e ON e.id=m.enrollment_id WHERE g.task_id=? AND e.section_id=?""",
+        JOIN enrollments e ON e.id=m.enrollment_id WHERE g.task_id=? AND e.section_id=? AND e.id NOT IN (SELECT enrollment_id FROM roster_removed)""",
         (task,section))}
 
 
@@ -184,7 +186,7 @@ def detach_member(db, task, group, member):
 
 
 def save_members(db, ws, task, group, members):
-    previous = {r[0] for r in db.execute('SELECT enrollment_id FROM group_members WHERE group_id=?', (group,))}
+    previous = {r[0] for r in db.execute('SELECT enrollment_id FROM group_members WHERE group_id=? AND enrollment_id NOT IN (SELECT enrollment_id FROM roster_removed)', (group,))}
     for member in previous-set(members):
         detach_member(db,task,group,member)
     for member in members:

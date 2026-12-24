@@ -296,7 +296,7 @@ def export_appraisals(ws, task_id, section_id):
             raise ValueError('请选择当前课程的教学班。')
         rows = db.execute('''SELECT s.number,s.name,x.id score_id,x.score,x.appraisal,x.teacher_note FROM enrollments e
             JOIN students s ON s.id=e.student_id LEFT JOIN scores x ON x.enrollment_id=e.id AND x.task_id=?
-            WHERE e.section_id=? ORDER BY s.number''', (task_id, section_id)).fetchall()
+            WHERE e.section_id=? AND e.id NOT IN (SELECT enrollment_id FROM roster_removed) ORDER BY s.number''', (task_id, section_id)).fetchall()
         from .film_reviews import linked_member_totals
         linked = linked_member_totals(db, task_id=task_id, section_id=section_id)
     is_final = task['kind'] == '期末作品'
