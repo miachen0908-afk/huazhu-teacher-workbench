@@ -8,7 +8,8 @@ import threading
 
 from .adapters import PLATFORMS, clean_url
 from .browser_manager import BrowserManager
-from .browser_runtime import MODES, inventory, BrowserStartError
+from .browser_runtime import MODES, inventory, BrowserStartError, mode_for
+import sys
 from .adapters.chaoxing_statistics import StatisticsAwaiting
 from .tasks import EXPORTS, options_for, execute, NeedsLogin, JobCancelled
 from ..workspace import packed
@@ -170,6 +171,16 @@ class SyncService:
                     self.update(db, task, 'running', '正在执行平台浏览器操作。')
                     url = db.execute('SELECT entry_url FROM platform_connections WHERE platform=?', (platform,)).fetchone()[0]
                 try:
+                    if getattr(sys,'frozen',False) and action in ('connect','relogin'):
+                        from .browser_setup import prepare_desktop_browser
+                        mode = mode_for(self.ws.directory, platform)
+                        if mode in ('auto','chromium'):
+                            with self.ws.connect() as db:
+                                self.update(db,task,'running','正在检查浏览器，首次使用可能需要联网下载。')
+                            prepare_desktop_browser(mode)
+                            with self.ws.connect() as db:
+                                if db.execute('SELECT status FROM sync_tasks WHERE id=?',(task,)).fetchone()[0]=='cancelled':
+                                    continue
                     if action in EXPORTS.get(platform, {}):
                         def cancelled():
                             with self.ws.connect() as db:

@@ -134,6 +134,48 @@ class RawMaterialsTests(unittest.TestCase):
         self.assertEqual(self.path(saved).read_bytes(),self.file.read_bytes())
         self.assertEqual(saved['id'],raw.save(self.ws,self.file,'students',section=1)['id'])
 
+    def test_import_download_location_latest_available_and_scoped(self):
+        first,first_path = self.stage()
+        raw.archive_download(self.ws, first, 'students', 1)
+        old,_ = raw.download_path(self.ws, first)
+        self.file.write_text('学号,姓名\n0002,示例乙\n')
+        second,staged = self.stage()
+        raw.archive_download(self.ws, second, 'students', 1)
+        latest,_ = raw.download_path(self.ws, second)
+        other,_ = self.stage()
+        raw.archive_download(self.ws, other, 'students', 2)
+        self.assertEqual(raw.import_download_location(self.ws,'students',1),latest)
+        self.assertEqual(raw.import_download_location(self.ws,'students',2),raw.download_path(self.ws,other)[0])
+        latest.unlink()
+        self.assertEqual(raw.import_download_location(self.ws,'students',1),staged)
+        staged.unlink()
+        self.assertEqual(raw.import_download_location(self.ws,'students',1),old)
+        self.assertEqual(raw.import_download_location(self.ws,'assignments',1).name,'chaoxing')
+        with self.ws.connect() as db:
+            db.execute('INSERT INTO archive_removed_projects VALUES(?)',(1,))
+        self.assertEqual(raw.import_download_location(self.ws,'students',1),first_path)
+
+    def test_import_download_location_term_package_and_native_selection(self):
+        identifier,_ = self.stage()
+        raw.archive_download(self.ws, identifier, 'schedule', term='测试学期')
+        target,_ = raw.download_path(self.ws, identifier)
+        self.assertEqual(raw.import_download_location(self.ws,'schedule',term='其他学期').name,'academic')
+        package,_ = self.stage()
+        with self.ws.connect() as db:
+            db.execute("INSERT INTO raw_download_context VALUES(?, 'attendance','测试学期',NULL,'course_package','')",(package,))
+        self.assertEqual(raw.import_download_location(self.ws,'attendance',1).name,'chaoxing')
+        data = {'kind':'schedule','term':'测试学期'}
+        for platform in ('darwin','win32'):
+            with patch('archive_app.server.sys.platform',platform),patch('archive_app.server.subprocess.run') as run:
+                result=application_action(self.ws,'raw-open-import',data)
+                self.assertTrue(result['selected'])
+                self.assertEqual(run.call_args.args[0][-1],str(target))
+        with patch('archive_app.server.sys.platform','darwin'),patch('archive_app.server.subprocess.run',side_effect=[OSError(),None]) as run:
+            result=application_action(self.ws,'raw-open-import',data)
+            self.assertFalse(result['selected'])
+            self.assertEqual(result['file'],target.name)
+            self.assertEqual(run.call_args.args[0][-1],str(target.parent))
+
     def test_native_picker_initial_directory_and_cancel_both_systems(self):
         for platform in ('darwin','win32'):
             with patch('archive_app.server.sys.platform',platform),patch('archive_app.server.subprocess.run',return_value=SimpleNamespace(stdout='')) as run:

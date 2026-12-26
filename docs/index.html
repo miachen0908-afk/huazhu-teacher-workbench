@@ -14,8 +14,8 @@
       <p class="eyebrow">课程考核 · 作品评阅 · 教学归档</p>
       <h1>把学期末的材料，<br>整理成有序的工作。</h1>
       <p class="intro">从课程名单到成绩汇总，从学生作品到归档材料。下载工作台，在自己的电脑上完成核对、评阅与保存。</p>
-      <div class="actions"><a class="button" href="https://github.com/miachen0908-afk/huazhu-teacher-workbench/archive/refs/tags/v1.3.0.zip">下载 v1.3.0 源码 ZIP</a><a class="secondary" href="#install">查看安装步骤</a></div>
-      <p class="caption">当前为源码试用版 · 需安装 Python 3.11+ · macOS / Windows</p>
+      <div class="actions"><a class="button" href="https://github.com/miachen0908-afk/huazhu-teacher-workbench/archive/refs/tags/v1.4.0.zip">下载 v1.4.0 源码 ZIP</a><a class="secondary" href="#install">查看安装步骤</a></div>
+      <p class="caption">V1.4.0 · 支持教师自费云模型 · 当前为源码试用版 · 需安装 Python 3.11+ · macOS / Windows</p>
       <div class="notice">本页提供介绍和下载。下载后在本机运行工作台，首次使用为空白数据，导入自己的课程资料即可开始。</div>
     </section>
     <section id="features"><div class="section-label">一个学期，一张工作台</div><h2>让考核与归档前后衔接</h2><div class="cards">
@@ -31,7 +31,7 @@
     </ol><p class="help">macOS 无法直接打开脚本时，可在项目文件夹的终端运行 <code>bash 安装依赖.command</code> 和 <code>bash 启动归档助手.command</code>。</p></section>
     <section class="questions"><h2>使用前了解这些</h2>
       <details open><summary>数据保存在哪里？</summary><p>课程和成绩默认保存在项目的「运行数据」文件夹，归档目录可在工作台中更改。网站不会接收你的课程数据。升级前请关闭程序并备份运行数据、归档目录和原始作品。</p></details>
-      <details><summary>需要付费 AI 接口吗？</summary><p>当前工作台不接入 AI API。评分标准识别和固定词库评语使用本地逻辑，图片分组识别使用内置离线组件。</p></details>
+      <details><summary>需要付费 AI 接口吗？</summary><p>基础功能可直接本地使用。V1.4.0 可选接入国内外主流云模型，教师在设置中填写自己的 API Key、模型名称和地址，自行承担调用费用。用于评语、评分标准与质量分析草稿，每次发送前核对内容，结果可编辑后采用。密钥本机加密保存，下载包不含密钥或教师数据；具体可用模型以账户权限为准。</p></details>
       <details><summary>Word、旧版 Excel 与平台同步需要什么？</summary><p>Word 预览及 XLS/DOC 转换需要另装 LibreOffice。原格式模板可用 Office/WPS 编辑。平台同步浏览器由安装脚本配置；默认按 Chromium、已安装的 Chrome、Edge 顺序尝试启动，也可在连接设置中指定。账号登录和验证码需本人完成，网络访问限制仍需处理。详见仓库安装说明。</p></details>
       <details><summary>这是已经打包好的安装程序吗？</summary><p>目前提供源码版，需安装 Python 和项目依赖。macOS 已进行本地测试，Windows 完整业务流程仍待实机验收。</p></details>
     </section>

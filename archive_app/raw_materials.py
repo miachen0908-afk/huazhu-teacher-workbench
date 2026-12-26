@@ -193,6 +193,52 @@ def describe(db,row):
             'section':(section['code']+' '+section['name']) if section else context['term'] if context else ''}
 
 
+def import_download_location(ws, kind, section=None, term=''):
+    """Resolve a download for the current import without changing its attribution."""
+    if kind not in KINDS:
+        raise ValueError('请选择有效的原始资料类型。')
+    platform = 'academic' if kind == 'schedule' else 'chaoxing'
+    if kind == 'schedule':
+        section = None
+        term = str(term or '').strip()
+    elif section:
+        section = int(section)
+    with ws.connect() as db:
+        if section or (kind == 'schedule' and term):
+            records = db.execute('''SELECT d.* FROM platform_downloads d
+                JOIN raw_download_context c ON c.download_id=d.id
+                WHERE c.kind=? AND c.status IN ('archived','pending')
+                AND ((?='schedule' AND c.term=? AND c.section_id IS NULL)
+                    OR (?<>'schedule' AND c.section_id=?))
+                ORDER BY d.created_at DESC,d.id DESC''', (kind,kind,term,kind,section))
+            for record in records:
+                copies = db.execute('''SELECT f.* FROM raw_download_files l
+                    JOIN raw_material_files f ON f.id=l.raw_id
+                    LEFT JOIN projects p ON p.id=f.project_id
+                    LEFT JOIN raw_material_roots r ON r.id=f.root_id
+                    WHERE l.download_id=? AND f.kind=? AND f.checksum=?
+                    AND ((?='schedule' AND r.term=?) OR (?<>'schedule' AND p.section_id=?
+                        AND NOT EXISTS (SELECT 1 FROM archive_removed_projects a WHERE a.project_id=p.id)))
+                    ORDER BY f.id DESC''',
+                    (record['id'],kind,record['checksum'],kind,term,kind,section))
+                for copy in copies:
+                    try:
+                        path = resolve(db,copy)
+                        if path.is_file():
+                            return path
+                    except (OSError,ValueError):
+                        continue
+                try:
+                    path = staging_file(ws,record)
+                    if path.is_file() and path.is_relative_to(ws.directory.resolve() / '平台下载' / record['platform']):
+                        return path
+                except (OSError,ValueError):
+                    continue
+    directory = contained(ws.directory / '平台下载', platform)
+    directory.mkdir(parents=True,exist_ok=True,mode=0o700)
+    return directory
+
+
 def download_path(ws,identifier):
     with ws.connect() as db:
         row=db.execute('SELECT * FROM platform_downloads WHERE id=?',(identifier,)).fetchone()

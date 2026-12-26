@@ -2,6 +2,9 @@
 import argparse
 import subprocess
 import sys
+import threading
+import time
+from . import browser_runtime
 from .browser_runtime import launch_browser, BrowserStartError, MODES
 
 
@@ -11,6 +14,33 @@ def install_command():
         executable, cli = compute_driver_executable()
         return [executable, cli, 'install', 'chromium'], get_driver_env()
     return [sys.executable, '-m', 'playwright', 'install', 'chromium'], None
+
+
+_setup_lock = threading.Lock()
+_last_failure = 0
+
+
+def prepare_desktop_browser(mode='auto'):
+    """Share one installation between the background check and the first connection."""
+    global _last_failure
+    if mode not in ('auto', 'chromium'):
+        return
+    with _setup_lock:
+        available = {b['mode'] for b in browser_runtime.inventory() if b['installed']}
+        if 'chromium' in available or (mode == 'auto' and available):
+            return
+        if _last_failure and time.monotonic() - _last_failure < 10:
+            return
+        command, env = install_command()
+        try:
+            result = subprocess.run(command, env=env, timeout=240,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if result.returncode:
+                _last_failure = time.monotonic()
+        except (OSError, subprocess.TimeoutExpired):
+            _last_failure = time.monotonic()
+        finally:
+            browser_runtime.clear_inventory()
 
 
 def prepare(check_only=False,mode='auto'):

@@ -56,7 +56,12 @@ const header = (name, detail='', actions='') => `<div class="panel-head"><div><h
 const field = (name, label, value='', opts='') => `<label class="label"><span>${safe(label)}</span><input name="${name}" value="${safe(value)}" ${opts}></label>`;
 const textArea = (name, label, value='', rows=3, placeholder='') => `<label class="label"><span>${safe(label)}</span><textarea name="${name}" rows="${rows}" placeholder="${safe(placeholder)}">${safe(value)}</textarea></label>`;
 const select = (name, label, options) => `<label class="label"><span>${safe(label)}</span><select name="${name}">${options}</select></label>`;
-const pathField = (name='path', label='本地文件路径', folder=false,context=null) => `<label class="label"><span>${safe(label)}</span><div class="inline-field"><input name="${name}" placeholder="选择文件或粘贴本地路径">${btn('选择','pick',{glyph:'folder',data:`data-field="${name}" data-folder="${folder?1:0}"`+(context?` data-kind="${context.kind}" data-section="${context.section||''}" data-term="${safe(context.term||'')}"`:'')})}</div></label>`;
+const pathField = (name='path', label='本地文件路径', folder=false,context=null) => {
+  const scope=context?` data-kind="${context.kind}" data-section="${context.section||''}" data-term="${safe(context.term||'')}"`:'';
+  const picker=btn('选择','pick',{glyph:'folder',data:`data-field="${name}" data-folder="${folder?1:0}"`+scope});
+  const downloads=context?btn('打开下载文件夹','raw-open-import',{className:'small',data:scope}):'';
+  return `<label class="label"><span>${safe(label)}</span><div class="inline-field"><input name="${name}" placeholder="选择文件或粘贴本地路径">${picker}${downloads}</div></label>`;
+};
 const rawInput=(kind,section,term='')=>pathField('path','从原始资料选择（也可粘贴其他文件路径）',false,{kind,section,term});
 async function importFileInput(values){
   const path=String(values.get('path')||'').trim(),file=values.get('file');
@@ -202,7 +207,7 @@ function acceptancePage(){
     const files=r.files.map((f,index)=>{
       const data=`data-id="${r.number}" data-index="${index}"`;
       return `<div class="file-index"><div><strong>${safe(f.name)}</strong><span class="row-sub">${safe(f.origin)} · ${safe(f.role)} · ${f.printing?'打印':'免打印'}</span></div>
-        <span>${f.issue?tag(f.issue,'warn'):tag('已审核','good')}</span>
+        <span title="${safe(f.issue||'')}">${f.issue?tag(f.issue.startsWith('无法读取：')?'文件不可读':f.issue,'warn'):tag('已审核','good')}</span>
         <div class="actions">${btn('预览','archive-preview',{className:'small',data:`data-path="${safe(f.path)}" ${f.current?'':'disabled'}`})}
         ${btn('核对','archive-review',{className:'small',data})}${btn('取消关联','archive-unlink',{className:'small',data})}</div></div>`;
     }).join('');
@@ -813,13 +818,144 @@ function editQuality(){
     <label for="quality-${paragraph.key}">${safe(paragraph.label)}</label>
     ${btn('恢复自动生成','reset-quality',{className:'small',data:`data-id="${paragraph.key}"`})}</div>
     <textarea id="quality-${paragraph.key}" name="${paragraph.key}" rows="4">${safe(paragraph.text)}</textarea></div>`).join('');
-  showDialog('编辑分析表',form('quality-report-text',`<p class="subtle">${safe(report.section.code+' · '+report.section.name)}。成绩统计随汇总表更新，手改的段落保存后用于预览和导出。</p>${fields}`,'保存修改'),true);
+  showDialog('编辑分析表',form('quality-report-text',`<p class="subtle">${safe(report.section.code+' · '+report.section.name)}。成绩统计随汇总表更新，手改的段落保存后用于预览和导出。</p>${btn('AI 撰写质量分析','ai-quality',{className:'small'})}${fields}`,'保存修改'),true);
 }
 let appSettings=null;
+let aiSettings=null,aiSettingsLoading=false,aiFlow=null;
+function aiSettingsPanel(){
+  if(!aiSettings){
+    if(!aiSettingsLoading){aiSettingsLoading=true;api('ai-settings',{}).then(data=>{aiSettings=data;if(state.page==='settings')draw();}).catch(e=>message(e.message,true)).finally(()=>aiSettingsLoading=false);}
+    return '<section class="panel"><div class="panel-body">正在读取 AI 设置…</div></section>';
+  }
+  const d=aiSettings;
+  return `<section class="panel" id="ai-settings">${header('AI 模型','教师自备 API Key，费用由模型服务商向教师账户收取。')}
+    <div class="panel-body">${form('ai-settings-save',`
+    <label><input type="checkbox" name="enabled" ${d.enabled?'checked':''}> 启用云端 AI 辅助</label>
+    <div class="form-grid">${select('provider','服务商',d.presets.map(p=>option(p.id,p.name,d.provider)).join(''))}
+    ${select('protocol','接口类型',Object.entries(d.protocols).map(([v,n])=>option(v,n,d.protocol)).join(''))}</div>
+    ${field('base_url','API 基础地址',d.base_url,'type="url" required placeholder="https://…/v1"')}
+    <p class="subtle">使用与 API Key 所属地区一致的地址。百炼、Kimi、MiniMax 等可改为服务商控制台提供的地区地址。<a id="ai-docs" href="${safe(d.presets.find(p=>p.id===d.provider)?.docs||'https://developers.openai.com/api/docs/quickstart')}" target="_blank" rel="noopener">查看服务商文档</a></p>
+    <div class="form-grid">${field('model','模型名称 / 接入点 ID',d.model,'required placeholder="从服务商控制台复制，支持自行填写"')}
+    ${field('output_tokens','单次输出上限（tokens）',d.output_tokens,'type="number" min="128" max="16384" step="1" required')}</div>
+    <label class="label"><span>API Key${d.has_key?'（本机已保存，原服务商与地址不变时留空保留）':''}</span><input name="api_key" type="password" autocomplete="new-password" placeholder="仅在本机输入，请勿发到聊天中"></label>
+    <p class="subtle">密钥加密保存在本机运行数据中。保存设置不会调用模型。AI 仅处理预览中列出的文字，不自动上传作品视频、图片或原文档。生成结果经老师采用后才进入现有保存流程。</p>
+    `,'保存 AI 设置').replace(btn('取消','close'),'')}
+    <div class="actions">${btn('测试连接（自费调用）','ai-test',{data:d.enabled?'':'disabled'})}${btn('清除 AI 设置与密钥','ai-clear')}</div>
+    </div></section>`;
+}
+function aiCaptureDialog(){
+  if(!dialog.open)return null;
+  return {html:dialog.innerHTML,classes:dialog.className,label:dialog.getAttribute('aria-label'),
+    fields:$$('input,textarea,select',dialog).map(e=>({value:e.value,checked:e.checked}))};
+}
+function aiRestoreDialog(snapshot){
+  if(!snapshot){dialog.close();return;}
+  dialog.className=snapshot.classes;dialog.setAttribute('aria-label',snapshot.label);dialog.innerHTML=snapshot.html;
+  $$('input,textarea,select',dialog).forEach((e,i)=>{if(snapshot.fields[i]){e.value=snapshot.fields[i].value;e.checked=snapshot.fields[i].checked;}});
+  if(!dialog.open)dialog.showModal();
+}
+function aiStart(purpose,{context={},section=null,text='',apply=null,scope='',label='AI 辅助'}={}){
+  aiFlow={purpose,context,section,text,apply,scope,label,previous:aiCaptureDialog(),busy:false,mode:'recognize'};
+  return aiInput();
+}
+function aiInput(){
+  const f=aiFlow;
+  if(f.purpose==='test')return aiPreviewRequest('');
+  showDialog(f.label,form('ai-prepare',`
+    <p class="subtle">下一步先预览发送文字，再由老师确认调用。每次请求独立计费；不会自动批量运行。</p>
+    ${f.purpose==='rubric'?select('mode','工作方式',option('recognize','从原文识别',f.mode)+option('define','根据要求拟定建议',f.mode))+
+      '<label class="label"><span>从文档提取文字（只在本机读取）</span><input type="file" name="ai_file" accept=".doc,.docx,.pdf,.txt,.md"><small>Word、文字版 PDF、TXT、Markdown，最大 16 MB。选择后仍需核对提取的文字。</small></label>':''}
+    ${textArea('ai_text',f.purpose==='rubric'?'考核原文 / 教师拟定要求':f.purpose==='quality'?'教师补充的实际情况（可留空）':'教师实际观察与修改要求',f.text,10)}
+    ${f.purpose==='comment'?'<p class="subtle">请填写已观察到的表现。仅有分数不足以判断作品的具体优点或缺陷。</p>':''}
+    <div>${btn('返回','ai-back-original',{className:'small'})}</div>`,'预览发送内容'),true);
+}
+async function aiPreviewRequest(text,mode=aiFlow.mode){
+  const f=aiFlow;f.text=text;f.mode=mode;
+  const preview=await api('ai-preview',{purpose:f.purpose,context:f.context,section:f.section,text,mode,scope:f.scope});
+  if(aiFlow!==f)return;
+  f.preview=preview;
+  showDialog('确认 AI 调用',form('ai-send',`
+    <p><strong>${safe(preview.connection.provider)} · ${safe(preview.connection.model)}</strong><br>${safe(preview.connection.base_url)}</p>
+    <p class="subtle">共 ${preview.characters} 个字符，单次输出上限 ${preview.connection.output_tokens} tokens。实际费用与用量以服务商账单为准。</p>
+    <p class="subtle">已去除本机名册中的姓名和学号；请继续核对自由文本中的其他个人信息。以下是本次发送的全部系统说明与材料。</p>
+    ${textArea('ai_system','系统说明',preview.system,4)}${textArea('ai_payload','发送材料',preview.prompt,13)}
+    <label><input type="checkbox" name="consent" required> 我已核对发送内容，同意通过自己的 API 账户付费调用。</label>
+    ${btn('返回修改','ai-back-input',{className:'small'})}`,'确认并生成草稿'),true);
+  for(const e of $$('textarea',dialog))e.readOnly=true;
+}
+function aiResultView(response){
+  const f=aiFlow;f.response=response;
+  const result=response.result;
+  const fields=f.purpose==='quality'?qualityEdit.editor.map(p=>textArea('ai_result_'+p.key,p.label,result[p.key],5)).join(''):
+    f.purpose==='rubric'?`<p class="subtle">进入评分标准编辑器后，可逐项修改并保存。AI 草稿的维度分值一律留空，请明确填写。</p><pre class="ai-json">${safe(JSON.stringify(result,null,2))}</pre>`:
+    textArea('ai_result','生成结果',result.comment,7);
+  const usage=Object.entries(response.usage).map(([k,v])=>k+': '+v).join(' · ');
+  showDialog(f.purpose==='test'?'连接测试结果':'核对 AI 草稿',form('ai-apply',`
+    <p class="subtle">${safe(response.model)}${usage?' · '+safe(usage):''}</p>${fields}
+    <p class="subtle">请核对事实和措辞，生成结果尚未写入业务数据。</p>${btn('返回修改并重新预览','ai-back-input',{className:'small'})}`,
+    f.purpose==='test'?'完成':f.purpose==='rubric'?'进入评分标准编辑':'采用草稿'),true);
+}
+function aiReviewComment(scope){
+  let context,existing='',apply;
+  const task=state.review?.task;
+  if(!task)throw new Error('请先选择评阅任务。');
+  if(scope==='film'){
+    const draft=filmDraft,key=draft;
+    context={task:task.title,requirements:task.requirements,rubric:draft.config,
+      score:draft.scores,selected:filmText(draft)};existing=draft.note;
+    apply=text=>{if(filmDraft!==key)throw new Error('评阅对象已更改，请重新生成。');
+      const input=$('[name="film-final"]');input.value=text;input.dispatchEvent(new Event('input',{bubbles:true}));};
+  }else{
+    const draft=state.draft,key=draft.key;
+    context={task:task.title,requirements:task.requirements,rubric:scope==='report'?task.rubric.report:task.rubric,
+      score:draft.report?draft.adjustment:gradeOptions()?.sum,selected:draft.report?'':$('#appraisal-preview')?.textContent||''};
+    existing=draft.note;
+    apply=text=>{if(state.draft?.key!==key)throw new Error('评阅对象已更改，请重新生成。');
+      const input=$(`[name="${draft.report?'report-note':'note'}"]`);input.value=text;input.dispatchEvent(new Event('input',{bubbles:true}));};
+  }
+  aiStart('comment',{context,text:existing,apply,label:'AI 生成评语'});
+}
+function aiAssignmentComment(studentId){
+  const data=state.assignmentSummary,section=state.section;
+  const student=data.rows.find(row=>row.id===studentId);
+  const existing=state.assignmentEdits.get(studentId)?.comment??student.comment;
+  const context={course:data.section.course,task:data.tasks.map((t,i)=>({title:t.title,score:state.assignmentScores.get(`${t.id}:${student.id}`)?.score??student.scores[i]?.score,maximum:t.maximum})),existing};
+  aiStart('comment',{context,text:existing,label:'AI 生成平时作业评语',apply:text=>{
+    if(state.section!==section)throw new Error('教学班已更改，请重新生成。');
+    const input=$(`[data-assignment-comment="${studentId}"]`);if(!input)throw new Error('当前学生已变更。');
+    input.value=text;editAssignmentComment(input);message('草稿已填入，请核对后保存修改');
+  }});
+}
+function aiQuality(){
+  const section=qualityEdit.section;
+  aiStart('quality',{section,label:'AI 撰写质量分析',apply:result=>{
+    if(qualityEdit.section!==section)throw new Error('教学班已变更，请重新生成。');
+    for(const p of qualityEdit.editor){const input=$(`[name="${p.key}"]`,dialog);input.value=result[p.key];delete input.dataset.restore;}
+    message('已填入分析表，请核对后保存修改');
+  }});
+}
+function aiRubric(scope=''){
+  if(scope)readStandardEditor();else readTaskEditor();
+  const task=scope?standardEditor.task:taskEditor;
+  aiStart('rubric',{scope,text:task.requirements||'',label:'AI 识别与拟定评分标准',apply:result=>{
+    if(scope){
+      standardEditor.config={version:1,max:scope==='film'?100:result.rubric.max,levels:result.rubric.levels.map(({name,min})=>({name,min})),
+        dimensions:result.rubric.dimensions.map((d,i)=>({name:d.name,max:null,standards:d.words.map(w=>w.join('；')),
+          items:d.items?.length?d.items:[{id:`${i}-0`,name:'综合表现',words:d.words.map(w=>w[0]||'')}]}))};
+      drawStandardEditor();
+    }else{
+      taskEditor={...taskEditor,...result,id:taskEditor.id||0};
+      if(!taskEditor.rubric.levels.length)taskEditor.rubric.levels=[{name:'',min:null,words:[]}];
+      importDraft={warnings:result.warnings,text:aiFlow?.text||'',name:'AI 评分标准草稿',document:null};
+      drawTaskEditor();
+    }
+  }});
+}
+
 function settingsPage(){
  if(!appSettings){api('app-settings',{}).then(data=>{appSettings=data;if(state.page==='settings')draw();}).catch(e=>message(e.message,true));return title('设置','正在读取更新和备份设置…');}
  const d=appSettings;
- return title('设置','版本更新、自动备份与新版安装')+`<section class="panel">${header('版本更新','当前版本 '+d.version,btn('检查更新','settings-check',{className:'primary'}))}<div class="panel-body"><p>发布来源：${safe(d.repository)} · <a href="${safe(d.release_page)}" target="_blank" rel="noopener">查看 GitHub 版本发布页</a></p><p>${safe(d.check_error|| (d.release?.newer?'发现新版 '+d.release.version:'尚未发现更新版本'))}</p>${d.release?`<p>${safe(d.release.notes)}</p>`:''}<p class="subtle">更新代码不会自动通知用户；发布正式 GitHub Release 后，支持更新检查的客户端联网时会提示。</p></div></section><section class="panel"><div class="panel-body">${form('app-settings-save',`<label><input type="checkbox" name="auto_check" ${d.auto_check?'checked':''}> 自动检查更新（启动后及使用期间每六小时）</label><br><label><input type="checkbox" name="auto_backup" ${d.auto_backup?'checked':''}> 启动后每天自动备份一次</label>`,'保存设置').replace(btn('取消','close'),'')}<p>数据位置：${safe(d.data_directory)}</p><p>备份位置：${safe(d.backup_directory)}</p><p>${safe(d.backup_scope)}</p><p>最近备份：${safe(d.last_backup?.time||'暂无')}${d.backup_error?' · '+safe(d.backup_error):''}</p><div class="actions">${btn('立即备份','settings-backup')}${btn('安装新版','settings-install')}</div><p class="subtle">安装新版会先备份，再打开官方发布页下载。当前为源码版本，需要解压并启动新版；请保留旧程序及运行数据，暂不自动替换安装。</p></div></section>`;
+ return title('设置','AI 模型、版本更新与自动备份')+aiSettingsPanel()+`<section class="panel">${header('版本更新','当前版本 '+d.version,btn('检查更新','settings-check',{className:'primary'}))}<div class="panel-body"><p>发布来源：${safe(d.repository)} · <a href="${safe(d.release_page)}" target="_blank" rel="noopener">查看 GitHub 版本发布页</a></p><p>${safe(d.check_error|| (d.release?.newer?'发现新版 '+d.release.version:'尚未发现更新版本'))}</p>${d.release?`<p>${safe(d.release.notes)}</p>`:''}<p class="subtle">更新代码不会自动通知用户；发布正式 GitHub Release 后，支持更新检查的客户端联网时会提示。</p></div></section><section class="panel"><div class="panel-body">${form('app-settings-save',`<label><input type="checkbox" name="auto_check" ${d.auto_check?'checked':''}> 自动检查更新（启动后及使用期间每六小时）</label><br><label><input type="checkbox" name="auto_backup" ${d.auto_backup?'checked':''}> 启动后每天自动备份一次</label>`,'保存设置').replace(btn('取消','close'),'')}<p>数据位置：${safe(d.data_directory)}</p><p>备份位置：${safe(d.backup_directory)}</p><p>${safe(d.backup_scope)}</p><p>最近备份：${safe(d.last_backup?.time||'暂无')}${d.backup_error?' · '+safe(d.backup_error):''}</p><div class="actions">${btn('立即备份','settings-backup')}${btn('安装新版','settings-install')}</div><p class="subtle">安装新版会先备份，再打开官方发布页下载。当前为源码版本，需要解压并启动新版；请保留旧程序及运行数据，暂不自动替换安装。</p></div></section>`;
 }
 async function automaticUpdateNotice(){
  try{appSettings=await api('app-settings-check',{force:false});const versionLabel=$('.brand-info small');if(versionLabel)versionLabel.textContent='V'+appSettings.version;if(appSettings.release?.newer){const label=$('[data-page="settings"] span');if(label)label.textContent='设置 · 有更新';message('发现新版 '+appSettings.release.version+'，请到设置查看更新');}}catch{}
@@ -910,7 +1046,7 @@ function assignmentsPage(){
       }).join('')}
       <td class="assignment-average">${student.average==null?(tasks.length?'<span class="subtle">待齐全</span>':''):`<strong>${natural(student.average)}</strong>`}</td>
       <td><textarea class="assignment-comment" rows="2" maxlength="32767" data-assignment-comment="${student.id}"
-        aria-label="${safe(`综合点评 ${student.name} ${student.number}`)}">\n${safe(comment)}</textarea></td></tr>`;
+        aria-label="${safe(`综合点评 ${student.name} ${student.number}`)}">\n${safe(comment)}</textarea>${btn('AI 评语','ai-assignment',{className:'small',data:`data-id="${student.id}"`})}</td></tr>`;
   }).join('');
   return heading+filters+`<form data-form="assignment-summary" class="panel grade-panel" id="assignment-appraisal">
     <div class="assignment-sheet-title"><h2>${safe(data?.title||'平时作业点评表')}</h2></div>
@@ -964,7 +1100,7 @@ function filmPanel(){
         return btn(item.words[level],'film-label',{className:picked?'small primary':'small',data:`data-id="${item.id}" aria-pressed="${!!picked}"`});
       }).join('')}</div>`}</fieldset>`;
   }).join('')}
-  ${textArea('film-note','教师补充评价',d.note,3)}
+  ${textArea('film-note','教师补充评价',d.note,3)}${btn('AI 生成评语','ai-review',{className:'small',data:'data-scope="film"'})}
   <label class="label"><span>完整评语（<span id="film-length">${[...(d.manual??generated)].length}</span> 字）</span><textarea name="film-final" rows="4">${safe(d.manual??generated)}</textarea></label>
   ${btn('重新生成','film-regenerate')}
   </div><div class="film-save"><output id="film-status" aria-live="polite">${safe(d.status)}</output>
@@ -1143,7 +1279,7 @@ function reportAdjustmentForm(ctx){
     <input type="range" min="-10" max="10" step="1" value="${d.adjustment??0}" aria-label="报告调节分" data-report-adjustment></label>
     <label class="label"><span>输入整数调节分</span><input type="number" min="-10" max="10" step="1" value="${d.adjustment??''}" data-report-adjustment></label>
     <p id="report-result">${reportResult(base,d.adjustment)}</p>
-    ${textArea('report-note','教师补充评语',d.note,2)}
+    ${textArea('report-note','教师补充评语',d.note,2)}${btn('AI 生成评语','ai-review',{className:'small',data:'data-scope="report"'})}
     <output id="review-save-status" aria-live="polite">${previous?'已保存':'待评阅'}</output>
     ${previous&&previous.base!==base?'<p class="subtle">成片分已更新，个人期末分已按原调节分重新计算。</p>':''}
     ${score?btn('评分历史','history',{className:'small',data:`data-id="${score.id}"`}):''}
@@ -1166,7 +1302,7 @@ function scoreForm(ctx){
   return `<form id="score-form" data-form="score" class="field-stack" style="gap:7px">${incompatible?`<div class="callout warn small">规则有更新。保存新分之前可在评分历史中查看原记录。</div>`:''}${score?.rubric?.total_only?`<div class="callout small">学习通总分 ${natural(score.score)} / ${natural(scoringMaximum(score.rubric))}${dimensions.length?' · 分项待评分':''}</div>`:''}${supportsStoredScore(reference,task)?btn(`套用小组参考 ${natural(reference.score)} 分`,'apply-reference',{className:'small'}):''}`+
     (pendingDimensions?`<div class="callout small">各项满分待确认。${btn('核对分项满分','task-edit',{className:'small',data:`data-id="${task.id}"`})}</div>`:'')+
     inputs.map(([label,max,value,index])=>`<div class="range-line"><label><span class="score-line"><strong>${safe(label)}</strong><output id="score-value-${index}">${value===null?'—':natural(value)} / ${natural(max)}</output></span><input type="range" aria-label="${safe(label)}" min="0" max="${max}" step="1" value="${value??0}" data-score-index="${index}"></label><button type="button" class="plain" data-action="set-number" data-id="${index}" title="输入准确分数">输入分数</button></div>`).join('')+
-    `<div class="score-line"><strong>${ctx.reportConfig?'个人报告得分':student?'个人成绩':'小组参考分'}</strong><output id="total-score" class="big">—</output></div><div class="grade-words" id="grade-words">拖动评分滑块后生成评语。</div>${textArea('note','教师补充评语',d.note,2,'补充亮点或需要改进之处')}<div class="form-error" role="alert"></div><div class="score-buttons"><output id="review-save-status" aria-live="polite">${score?'已保存':'待完善'}</output><div class="actions">${student?btn('评阅下一位','review-next'):''}${btn('重试保存','review-retry',{data:'hidden'})}${score&&!ctx.reportConfig?btn('评分历史','history',{className:'small',data:`data-id="${score.id}"`}):''}</div></div>${score?`<p class="score-meta">已保存 ${natural(score.score)} 分 · ${safe(shortDate(score.saved_at))}</p>`:''}</form>`;
+    `<div class="score-line"><strong>${ctx.reportConfig?'个人报告得分':student?'个人成绩':'小组参考分'}</strong><output id="total-score" class="big">—</output></div><div class="grade-words" id="grade-words">拖动评分滑块后生成评语。</div>${textArea('note','教师补充评语',d.note,2,'补充亮点或需要改进之处')}${btn('AI 生成评语','ai-review',{className:'small'})}<div class="form-error" role="alert"></div><div class="score-buttons"><output id="review-save-status" aria-live="polite">${score?'已保存':'待完善'}</output><div class="actions">${student?btn('评阅下一位','review-next'):''}${btn('重试保存','review-retry',{data:'hidden'})}${score&&!ctx.reportConfig?btn('评分历史','history',{className:'small',data:`data-id="${score.id}"`}):''}</div></div>${score?`<p class="score-meta">已保存 ${natural(score.score)} 分 · ${safe(shortDate(score.saved_at))}</p>`:''}</form>`;
 }
 function gradeOptions(){
   if(!state.draft||!state.review) return null;
@@ -1314,7 +1450,7 @@ function drawStandardEditor(){
   const button=(label,change,index='')=>btn(label,'standard-change',{className:'small',data:`data-change="${change}" data-index="${index}"`});
   const number='type="number" min="1" max="10000" step="1" required';
   showDialog(standardNames[scope],form('standard-save',`
-    <div class="actions">${actions}${btn('导入 Word','standard-import',{className:'small',glyph:'upload'})}${document?tag('待保存：'+document.name):standardSource(config)}</div>
+    <div class="actions">${actions}${btn('AI 识别 / 拟定','ai-rubric',{className:'small',data:`data-scope="${scope}"`})}${btn('导入 Word','standard-import',{className:'small',glyph:'upload'})}${document?tag('待保存：'+document.name):standardSource(config)}</div>
     <p class="subtle">${safe(task.title)}${scope==='film'?' · 按小组评阅':' · 按学生评阅，单独记录报告分'}</p>
     <div class="form-grid">${field('max','标准满分',config.max,scope==='film'?number+' readonly':number)}</div>
     <section class="field-stack"><div class="actions"><strong>评分等级</strong>${button('添加等级','add-level')}</div>
@@ -1434,6 +1570,7 @@ function drawTaskEditor(){
     `<div class="actions">${btn('从文档识别','task-document',{className:'small',glyph:'upload',data:`data-id="${t.id}"`})}${t.document_name?`<a href="/api/source-file/${t.document_id}?download=1" class="subtle">${safe(t.document_name)}</a>`:''}</div>`;
   showDialog(importDraft?'核对识别结果':t.id?'编辑评分标准':'新建考核任务',form('task',`
     ${importDetails}
+    ${btn('AI 识别 / 拟定评分标准','ai-rubric',{className:'small'})}
     ${!importDraft?standardButtons(t):''}
     <div class="form-grid">${field('title','任务名称',t.title,'required')}${select('kind','任务类别',option('','请选择',t.kind)+TASK_KINDS.map(v=>option(v,v,t.kind)).join(''))}
     ${select('mode','评分方式',modes.map(v=>option(v,v,t.mode)).join(''))}${field('maximum','任务满分',t.rubric.max,'type="number" min="0.0001" max="10000" step="any" required placeholder="请核对原文"')}</div>
@@ -1889,7 +2026,18 @@ async function handleButton(button){
     throw new Error('请先保存成绩修改。');
   }
   if(state.page==='review-final'&&$('#film-panel')&&['navigate','home','courses','review-course','review-section','task-review','grade-section','select-group','select-student','export-appraisals'].includes(action)&&!await saveFilm())return;
+  if(aiFlow?.busy)return message('AI 请求已发送，正在等待结果，请勿重复调用。');
   switch(action){
+    case 'ai-test':return aiStart('test',{label:'测试 AI 连接'});
+    case 'ai-clear':
+      if(!confirm('清除本机 AI 设置和密钥？已保存的评语与成绩保留。'))return;
+      aiSettings=await api('ai-settings-clear',{});return draw();
+    case 'ai-review':return aiReviewComment(button.dataset.scope);
+    case 'ai-assignment':return aiAssignmentComment(number);
+    case 'ai-quality':return aiQuality();
+    case 'ai-rubric':return aiRubric(button.dataset.scope||'');
+    case 'ai-back-input':return aiInput();
+    case 'ai-back-original':{const previous=aiFlow.previous;aiFlow=null;return aiRestoreDialog(previous);}
     case 'film-label':
       if(Object.hasOwn(filmDraft.labels,id))delete filmDraft.labels[id];
       else filmDraft.labels[id]={locked:null};
@@ -1947,7 +2095,7 @@ async function handleButton(button){
         field('entry_url','平台入口地址',connection.entry_url,'type="url" required')+
         field('account_label','账号备注（可选）',connection.account_label,'maxlength="80"')+
         select('browser_mode','自动化浏览器',option('auto','自动（Chromium → Chrome → Edge）',connection.browser_mode||'auto')+(platformData.browsers||[]).map(b=>option(b.mode,b.name+(b.installed?' · 已检测到':' · 未检测到'),connection.browser_mode||'auto')).join(''))+
-        '<p class="subtle">首次运行「安装依赖」会安装并检查 Chromium。自动模式只在浏览器启动失败时尝试本机 Chrome、Edge；平台网络错误不会触发切换。切换后重新连接，密码和验证码仍在独立窗口填写。</p>'+
+        '<p class="subtle">桌面版会自动准备浏览器，首次使用可能需要联网下载。源码版请先运行「安装依赖」。自动模式只在浏览器启动失败时尝试本机 Chrome、Edge；平台网络错误不会触发切换。切换后重新连接，密码和验证码仍在独立窗口填写。</p>'+
         '<p class="subtle">密码和验证码在平台浏览器中填写。入口地址保存时去掉临时参数。</p>'));
     }
 
@@ -2192,9 +2340,16 @@ async function handleButton(button){
       const source=state.overview.sources.find(s=>s.id===number);
       return showDialog(source.label,`<div class="preview">${mediaView({id:number,name:source.label},true)}</div>`,true);
     }
+    case 'raw-open-import':
     case 'pick': {
-      const result=await api('pick',{folder:button.dataset.folder==='1',kind:button.dataset.kind,section:Number(button.dataset.section)||null,
-        term:button.closest('form')?.elements.namedItem('term')?.value||button.dataset.term||''});
+      const termField=button.closest('form')?.elements.namedItem('term');
+      const result=await api(action,{folder:button.dataset.folder==='1',kind:button.dataset.kind,section:Number(button.dataset.section)||null,
+        term:termField?termField.value.trim():button.dataset.term||''});
+      if(action==='raw-open-import'){
+        if(!result.file)return message('未找到匹配的下载文件，已打开平台下载目录。');
+        if(!result.selected)return message('已打开文件夹，请选择 '+result.file);
+        return;
+      }
       if(result.path) button.closest('.inline-field').querySelector('input').value=result.path;
       return;
     }
@@ -2312,6 +2467,28 @@ async function submitForm(target, submitter){
   const optionalId=name=>Number(value(name))||null;
   let result,status;
   switch(type){
+    case 'ai-settings-save':
+      aiSettings=await api(type,{...Object.fromEntries(values),enabled:values.has('enabled')});draw();return message('AI 设置已加密保存');
+    case 'ai-prepare':return aiPreviewRequest(value('ai_text'),value('mode')||'recognize');
+    case 'ai-send':{
+      const flow=aiFlow;
+      if(flow.busy)return;
+      if(!values.has('consent'))throw new Error('请确认发送内容与自费调用。');
+      if(!flow.preview?.token)throw new Error('该请求已发送，请返回修改并重新预览。');
+      const token=flow.preview.token;flow.preview.token=null;flow.busy=true;
+      try{const response=await api('ai-generate',{token,confirmed:true});if(aiFlow===flow)aiResultView(response);}
+      finally{flow.busy=false;}
+      return;
+    }
+    case 'ai-apply':{
+      const flow=aiFlow,result=flow.response.result;
+      let output=flow.purpose==='quality'?Object.fromEntries(qualityEdit.editor.map(p=>[p.key,value('ai_result_'+p.key)])):
+        flow.purpose==='rubric'?result:value('ai_result');
+      aiRestoreDialog(flow.previous);
+      if(flow.apply)flow.apply(output);
+      aiFlow=null;
+      return;
+    }
     case 'archive-process-preview': {
       const section=optionalId('section');
       const template=value('path')?'':value('template');
@@ -2736,15 +2913,15 @@ async function submitForm(target, submitter){
 }
 window.addEventListener('focus',refreshMaterialProject);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden) refreshMaterialProject();});
-dialog.addEventListener('cancel',event=>{if(materialBatchSaving||coverBusy||workSelectionBusy||backToNewTask()) event.preventDefault();});
+dialog.addEventListener('cancel',event=>{if(aiFlow?.busy){event.preventDefault();return;}if(materialBatchSaving||coverBusy||workSelectionBusy||backToNewTask()) event.preventDefault();});
 dialog.addEventListener('close',()=>{
   if(dialog.open) return;
-  workSelection=null;folderGroupDraft=null;
+  workSelection=null;folderGroupDraft=null;aiFlow=null;
 });
 document.addEventListener('click',async event=>{
   const button=event.target.closest('[data-action]');
   if(!button) return;
-  const busy=['archive-generate','archive-template-generate','material-batch','material-choose','material-open','material-edit','pick','pick-work-files','pick-work-folders','work-select-recheck','group-image-reparse','project-create','open-project','open-archive','restore','export-grades','export-appraisals','export-quality','raw-organize','raw-open'].includes(button.dataset.action);
+  const busy=['archive-generate','archive-template-generate','material-batch','material-choose','material-open','material-edit','pick','pick-work-files','pick-work-folders','work-select-recheck','group-image-reparse','project-create','open-project','open-archive','restore','export-grades','export-appraisals','export-quality','raw-organize','raw-open','raw-open-import'].includes(button.dataset.action);
   if(busy) button.disabled=true;
   try{await handleButton(button);}catch(error){
     const area=dialog.open&&$('.form-error',dialog);
@@ -2761,6 +2938,7 @@ document.addEventListener('submit',async event=>{
   submitters.forEach(button=>button.disabled=true);
   const label=event.submitter?.textContent;
   if(event.submitter && ['task-document','standard-document'].includes(target.dataset.form)) event.submitter.textContent='正在识别…';
+  if(event.submitter && target.dataset.form==='ai-send')event.submitter.textContent='正在生成，请勿重复调用…';
   if(event.submitter && target.dataset.form==='archive-location') event.submitter.textContent='正在更新…';
   if(event.submitter && ['scan','work-paths'].includes(target.dataset.form))event.submitter.textContent='正在读取所有子文件夹…';
   try{await submitForm(target,event.submitter);}catch(error){if(errorArea) errorArea.textContent=error.message;else message(error.message,true);}
@@ -2807,6 +2985,22 @@ document.addEventListener('input',event=>{
 });
 document.addEventListener('change',async event=>{
   const target=event.target;
+  if(target.form?.dataset.form==='ai-settings-save'&&target.name==='provider'){
+    const preset=aiSettings.presets.find(p=>p.id===target.value),f=target.form;
+    f.elements.protocol.value=preset.protocol;f.elements.base_url.value=preset.base_url;f.elements.model.value='';f.elements.api_key.value='';
+    const link=$('#ai-docs');if(link){link.href=preset.docs||'https://developers.openai.com/api/docs/quickstart';link.hidden=!preset.docs;}
+    return;
+  }
+  if(target.name==='ai_file'){
+    const file=target.files[0],area=$('.form-error',target.form);if(!file)return;
+    const formElement=target.form,submit=$('button[type="submit"]',formElement);submit.disabled=true;
+    try{
+      if(file.size>16*1024*1024)throw new Error('文档最大支持 16 MB。');
+      const result=await api('ai-document-text',{name:file.name,content:await readUpload(file)});
+      if(target.isConnected){formElement.elements.ai_text.value=result.text;aiFlow.text=result.text;area.textContent='已在本机提取文字，请核对后预览。';}
+    }catch(e){area.textContent=e.message;}finally{submit.disabled=false;}
+    return;
+  }
   const action=target.id, oldValue={term:state.term,'review-course':state.offering,'review-task':state.task,'review-section':state.section,
     'grade-course':state.offering,'grade-section':state.gradeSection}[action];
   if(target.id==='film-speed'){const video=$('.film-video video');if(video)video.playbackRate=+target.value;return;}

@@ -44,6 +44,9 @@ input.task-file{padding:8px 10px;color:var(--muted)}.task-file::file-selector-bu
 .assignment-score-input{width:76px;padding:6px 8px;text-align:center;font-variant-numeric:tabular-nums}
 @media(max-width:730px){.assignment-filters{grid-template-columns:1fr}}
 .grade-input{width:84px;min-width:64px;padding:6px 8px;font-variant-numeric:tabular-nums}
+.grade-panel .grade-input[type=number]{appearance:textfield;-moz-appearance:textfield}
+.grade-panel .grade-input::-webkit-inner-spin-button,
+.grade-panel .grade-input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .grade-input::placeholder{color:#60708c}
 .grade-input:invalid{border-color:#ac5260}
 .grade-explainer{padding-top:10px;padding-bottom:10px;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px;line-height:1.65}
@@ -164,15 +167,25 @@ th,.list-button.active,.tag.info,.grade-words,.callout{background:#F5F4F2;color:
 .workflow-node .tag{padding:6px 10px;font-size:12px}
 .workflow-node:hover .tag{outline:1px solid var(--brand)}
 .archive-scope select{min-width:260px}
-.acceptance-table{min-width:920px}
+.acceptance-table{min-width:920px;table-layout:fixed}
 .acceptance-table td{vertical-align:top;padding:10px}
-.acceptance-table td:nth-child(2){width:18%}
-.acceptance-table td:nth-child(3){width:49%}
-.acceptance-table td:last-child{width:156px}
+.acceptance-table th:first-child{width:54px}
+.acceptance-table th:nth-child(2){width:18%}
+.acceptance-table th:nth-child(4){width:94px}
+.acceptance-table th:last-child{width:156px}
 .file-index{display:flex;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid var(--line)}
 .file-index:last-child{border:0}
 .file-index>div:first-child{flex:1;min-width:0;overflow-wrap:anywhere}
+.file-index>span{max-width:32%;min-width:0}
+.file-index .tag{white-space:normal;overflow-wrap:anywhere}
 .file-index .actions{flex-wrap:nowrap;gap:4px}
+.acceptance-table td:last-child .actions{flex-wrap:nowrap}
+@media(max-width:1020px){
+  .acceptance-table{min-width:790px}
+  .file-index{flex-wrap:wrap}
+  .file-index>div:first-child{flex-basis:50%}
+  .file-index .actions{flex-basis:100%}
+}
 .archive-alert{color:#8C4E38;font-size:12px;padding:4px 0}
 @media(max-width:1100px){#sidebar{flex-wrap:wrap;gap:6px;padding:8px 15px}#sidebar .nav{order:3;width:100%;justify-content:space-between}#sidebar button{padding:8px}#topbar{padding:8px 15px}}
 @media(max-width:760px){#topbar{flex-wrap:wrap}.subnav{max-width:100%}#sidebar .nav{justify-content:flex-start}}
@@ -185,3 +198,9 @@ th,.list-button.active,.tag.info,.grade-words,.callout{background:#F5F4F2;color:
   .queue { max-height: calc(var(--workbench-height) - 245px); }
   .grade-panel .table-wrap { max-height: calc(var(--workbench-height) * .68); }
 }
+
+.inline-field:has([data-action="raw-open-import"]){flex-wrap:wrap}
+.inline-field:has([data-action="raw-open-import"]) input{min-width:140px}
+.ai-json{white-space:pre-wrap;overflow-wrap:anywhere;max-height:380px;overflow:auto;background:var(--surface-alt,#f6f7fb);padding:14px;border-radius:8px;font-size:12px}
+#ai-settings .form-actions{justify-content:flex-start}
+.assignment-comment+[data-action="ai-assignment"]{margin-top:5px}

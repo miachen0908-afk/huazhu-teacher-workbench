@@ -38,6 +38,12 @@ def installed_channel(channel):
     return any(shutil.which(name) for name in names)
 
 
+def clear_inventory():
+    global _inventory_cache
+    with CACHE_LOCK:
+        _inventory_cache = None
+
+
 def inventory(driver=None):
     global _inventory_cache
     if driver:
@@ -75,4 +81,6 @@ def launch_browser(driver,mode='auto',headless=False):
             if browser:
                 try: browser.close()
                 except Exception: pass
+    if getattr(sys,'frozen',False):
+        raise BrowserStartError('无法启动'+('、'.join(attempts))+'。请检查网络后重试连接，或在连接设置中选择可用浏览器。')
     raise BrowserStartError('无法启动'+('、'.join(attempts))+'。请重新运行「安装依赖」，或在连接设置中选择已安装的 Chrome / Edge。')

@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock,patch
 
 from archive_app.automation.browser_runtime import launch_browser, BrowserStartError, mode_for, installed_channel
-from archive_app.automation.browser_setup import prepare
+from archive_app.automation.browser_setup import prepare, prepare_desktop_browser
 from archive_app.automation.browser_manager import BrowserManager
 from archive_app.automation.service import SyncService
 from archive_app.workspace import Workspace
@@ -47,6 +47,20 @@ class BrowserRuntimeTests(unittest.TestCase):
         driver.chromium.launch.side_effect=[first,second]
         self.assertEqual(launch_browser(driver)[1],'chrome')
         first.close.assert_called_once()
+
+    def test_desktop_installs_only_missing_browser(self):
+        with patch('archive_app.automation.browser_runtime.inventory') as inventory, \
+             patch('archive_app.automation.browser_setup.subprocess.run',return_value=Mock(returncode=0)) as install:
+            inventory.return_value=[dict(mode='chrome',installed=True)]
+            prepare_desktop_browser()
+            prepare_desktop_browser('chrome')
+            install.assert_not_called()
+            inventory.return_value=[]
+            prepare_desktop_browser()
+            install.assert_called_once()
+            inventory.return_value=[dict(mode='chromium',installed=True)]
+            prepare_desktop_browser()
+            install.assert_called_once()
 
     def test_installer_download_failure_can_use_existing_browser(self):
         with patch('archive_app.automation.browser_setup.subprocess.run',return_value=Mock(returncode=1)), \

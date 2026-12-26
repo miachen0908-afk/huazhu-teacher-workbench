@@ -16,28 +16,50 @@ from archive_app.workspace import Workspace
 TITLE = '华珠教师归档助手'
 
 
+def configure_browser_cache():
+    # Frozen Playwright defaults to a private browser folder inside the signed bundle.
+    if sys.platform == 'darwin':
+        cache = Path.home() / 'Library' / 'Caches'
+    elif sys.platform == 'win32':
+        cache = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData' / 'Local'))
+    else:
+        cache = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache'))
+    os.environ.setdefault('PLAYWRIGHT_BROWSERS_PATH', str(cache / 'ms-playwright'))
+
+
 def main():
+    configure_browser_cache()
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', type=Path, default=data_directory())
     parser.add_argument('--smoke-test', action='store_true')
     parser.add_argument('--import-from', type=Path)
     parser.add_argument('--install-browser', action='store_true')
+    parser.add_argument('--check-browser', action='store_true')
     args = parser.parse_args()
-    if args.install_browser:
+    if args.install_browser or args.check_browser:
         from archive_app.automation.browser_setup import prepare
-        return prepare()
+        return prepare(check_only=args.check_browser)
     if args.import_from:
         import_workspace(args.import_from, args.data)
     if args.smoke_test:
         welcome_page()
-        from urllib.request import urlopen
+        import json
+        from urllib.request import Request, urlopen
         with serve(args.data) as (server, url):
             with urlopen(url, timeout=10) as response:
                 assert response.status == 200 and '归档'.encode() in response.read()
             with urlopen(url + 'api/overview', timeout=10) as response:
                 assert response.status == 200
+            request = Request(url + 'api/actions/ai-settings', data=b'{}',
+                              headers={'Content-Type': 'application/json', 'Origin': url.rstrip('/')})
+            with urlopen(request, timeout=10) as response:
+                settings = json.load(response)
+                assert set(settings['protocols']) == {'openai', 'anthropic', 'gemini'}
+                assert 'api_key' not in settings
         return
 
+    from archive_app.automation.browser_setup import prepare_desktop_browser
+    threading.Thread(target=prepare_desktop_browser, daemon=True, name='browser-setup').start()
     webview.settings['ALLOW_DOWNLOADS'] = True
     webview.settings['ALLOW_FILE_URLS'] = False
     webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = True

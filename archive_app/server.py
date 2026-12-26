@@ -105,6 +105,25 @@ def open_local_folder(folder):
     return {'directory': str(folder)}
 
 
+def open_import_download(ws, data):
+    path = raw_materials.import_download_location(
+        ws, data['kind'], data.get('section'), data.get('term',''))
+    if path.is_dir():
+        return {**open_local_folder(path), 'file': '', 'selected': False}
+    command = None
+    if sys.platform == 'darwin':
+        command = ['open','-R',str(path)]
+    elif sys.platform == 'win32':
+        command = ['explorer.exe','/select,',str(path)]
+    if command:
+        try:
+            subprocess.run(command,capture_output=True,check=True,timeout=10)
+            return {'directory':str(path.parent),'file':path.name,'selected':True}
+        except (OSError,subprocess.SubprocessError):
+            pass
+    return {**open_local_folder(path.parent),'file':path.name,'selected':False}
+
+
 def preview_path(workspace, path):
     if path.suffix.lower() not in ('.doc', '.docx'):
         return path
@@ -258,6 +277,8 @@ def application_action(ws, action, data):
             subprocess.run(['open','-R',str(path)],capture_output=True,check=True,timeout=10)
             return {'directory':str(path.parent)}
         return open_local_folder(path.parent)
+    if action=='raw-open-import':
+        return open_import_download(ws,data)
     if action=='raw-open':
         path,_=raw_materials.download_path(ws,int(data['download']))
         return open_local_folder(path.parent)
@@ -303,6 +324,15 @@ def application_action(ws, action, data):
             subprocess.run(command,
                            capture_output=True, check=True, timeout=10)
         return {'name': path.name}
+    if action.startswith('ai-'):
+        from . import ai_assistant
+        if action == 'ai-settings': return ai_assistant.info(ws)
+        if action == 'ai-settings-save': return ai_assistant.save(ws, data)
+        if action == 'ai-settings-clear': return ai_assistant.clear(ws)
+        if action == 'ai-document-text': return ai_assistant.document_text(ws, data)
+        if action == 'ai-preview': return ai_assistant.preview(ws, data)
+        if action == 'ai-generate': return ai_assistant.generate(ws, data)
+        raise ValueError('未知的 AI 操作。')
     if action.startswith('app-settings'):
         from . import app_settings
         if action=='app-settings':return app_settings.info(ws)
@@ -810,7 +840,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             action = self.path.removeprefix('/api/actions/')
             size = int(self.headers.get('Content-Length', '0'))
-            limit = 24 * 1024 * 1024 if action in ('task', 'task-document', 'task-standard', 'assignment-scores', 'attendance-import', 'material-upload', 'cover-copy-preview', 'group-names-preview', 'group-names-confirm') else 2 * 1024 * 1024
+            limit = 24 * 1024 * 1024 if action in ('ai-document-text', 'task', 'task-document', 'task-standard', 'assignment-scores', 'attendance-import', 'material-upload', 'cover-copy-preview', 'group-names-preview', 'group-names-confirm') else 2 * 1024 * 1024
             if not 0 < size <= limit:
                 raise ValueError('提交内容为空或过大。')
             data = json.loads(self.rfile.read(size))
