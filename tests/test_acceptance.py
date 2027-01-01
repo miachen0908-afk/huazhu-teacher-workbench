@@ -128,6 +128,40 @@ class AcceptanceTests(unittest.TestCase):
             self.action('publish',path=str(self.output),signature=report['signature'])
         self.assertTrue(folder.exists())
 
+    def test_open_save_reopen_and_replace_material(self):
+        source = self.process_template().resolve()
+        report = self.action('link', number='05', path=str(source))
+        item = report['rows'][4]['files'][0]
+        self.approve('05', item)
+        with patch('archive_app.acceptance.open_file', side_effect=lambda p: {'path': str(p)}):
+            self.assertEqual(self.action('preview', path=str(source))['path'], str(source))
+            book = load_workbook(source)
+            book.active['A2'] = '调整后'
+            book.save(source)
+            self.assertEqual(self.action('preview', path=str(source))['path'], str(source))
+        changed = self.action('checklist')['rows'][4]['files'][0]
+        self.assertFalse(changed['approved'])
+        self.assertNotEqual(item['current'], changed['current'])
+        replacement = self.pdf('替换版').resolve()
+        with self.assertRaisesRegex(ValueError, '已变化'):
+            self.action('link', number='05', path=str(replacement), replace=str(source),
+                        replaceCurrent=item['current'])
+        report = self.action('link', number='05', path=str(replacement), replace=str(source),
+                             replaceCurrent=changed['current'])
+        self.assertEqual([f['path'] for f in report['rows'][4]['files']], [str(replacement)])
+        self.assertTrue(source.exists())
+
+    def test_shared_material_opens_one_class_copy(self):
+        source = self.pdf('共用材料').resolve()
+        for section in (1, 2):
+            self.action('link', section=section, number='01', path=str(source))
+        with patch('archive_app.acceptance.open_file', side_effect=lambda p: {'path': str(p)}):
+            target = self.action('preview', path=str(source))['path']
+            self.assertNotEqual(target, str(source))
+            self.assertEqual(self.action('preview', path=target)['path'], target)
+        self.assertEqual([f['path'] for f in self.action('checklist')['rows'][0]['files']], [target])
+        self.assertEqual(self.action('checklist', section=2)['rows'][0]['files'][0]['path'], str(source))
+
     def test_custom_template_and_duplicate(self):
         template = self.root/'test.xlsx'
         workbook = Workbook()

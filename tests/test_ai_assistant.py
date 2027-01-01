@@ -111,6 +111,23 @@ class AIIntegrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ai.generate(self.ws, {'token': preview['token'], 'confirmed': True})
 
+    def test_assignment_comments_use_only_task_material_and_require_five_bands(self):
+        self.enabled()
+        preview = ai.preview(self.ws, {'purpose': 'assignment-comments', 'context': {
+            'task': '布光练习', 'requirements': '测试同学提交昼夜图', 'keywords': '光比',
+            'student': '不发送的字段'}})
+        for item in ('布光练习', '提交昼夜图', '光比', '90分及以上', '0分至不足60分'):
+            self.assertIn(item, preview['prompt'])
+        for item in ('测试同学', '不发送的字段'):
+            self.assertNotIn(item, preview['prompt'])
+        comments = {name: name + '点评' for _, name in ai.LEVELS}
+        with patch.object(ai, 'call', return_value=(comments, {})) as call:
+            result = ai.generate(self.ws, {'token': preview['token'], 'confirmed': True})
+            call.assert_called_once()
+        self.assertEqual(result['result'], comments)
+        with self.assertRaises(ValueError):
+            ai.clean_result('assignment-comments', {**comments, '良好': ' '})
+
     def test_quality_preview_uses_aggregates_without_roster(self):
         self.enabled()
         result = ai.preview(self.ws, {'purpose': 'quality', 'section': 1})

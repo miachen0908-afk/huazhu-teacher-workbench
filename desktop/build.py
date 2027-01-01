@@ -3,6 +3,7 @@ import os
 import plistlib
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import PyInstaller.__main__
@@ -11,6 +12,8 @@ import PyInstaller.__main__
 ROOT = Path(__file__).resolve().parents[1]
 NAME = 'HuazhuTeacherWorkbench'
 DISPLAY_NAME = '华珠教师归档助手'
+sys.path.insert(0, str(ROOT))
+from archive_app.app_settings import VERSION
 
 
 def main():
@@ -35,10 +38,16 @@ def main():
         bundle = ROOT / 'dist' / (NAME + '.app')
         plist = bundle / 'Contents' / 'Info.plist'
         info = plistlib.loads(plist.read_bytes())
-        info.update(CFBundleName=DISPLAY_NAME, CFBundleDisplayName=DISPLAY_NAME)
+        info.update(CFBundleName=DISPLAY_NAME, CFBundleDisplayName=DISPLAY_NAME,
+                    CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION)
         plist.write_bytes(plistlib.dumps(info))
         subprocess.run(['codesign','--force','--sign','-',str(bundle)],check=True)
-        bundle.rename(bundle.with_name(DISPLAY_NAME + '.app'))
+        destination = bundle.with_name(DISPLAY_NAME + '.app')
+        if destination.exists():
+            previous = ROOT / 'build' / ('desktop-previous-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '.app')
+            previous.parent.mkdir(parents=True, exist_ok=True)
+            destination.rename(previous)
+        bundle.rename(destination)
 
 
 if __name__ == '__main__':

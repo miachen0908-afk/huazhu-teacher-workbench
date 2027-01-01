@@ -74,7 +74,8 @@ def read_summary(ws, section_id):
         average = assignment_average([percent_score(score['score'], score['maximum']) if score is not None else None
                                       for score in details])
         rows.append({**dict(student), 'scores': details, 'average': average})
-    return {'title': appraisal_title(section), 'section': dict(section), 'tasks': tasks, 'rows': rows, 'roster': [dict(student) for student in students]}
+    return {'title': appraisal_title(section), 'section': dict(section), 'tasks': tasks, 'rows': rows,
+            'levels': rubrics.LEVELS, 'roster': [dict(student) for student in students]}
 
 
 def edit_roster(ws, section_id, data):

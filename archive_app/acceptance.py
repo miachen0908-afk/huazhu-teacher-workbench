@@ -312,7 +312,19 @@ def configure(db, section, data):
     db.executemany('INSERT OR REPLACE INTO archive_rules VALUES(?,?,?)', [(target, number, packed(settings)) for target in targets])
 
 
-def edit_file(db, section, data, action):
+def unlink_file(db, section, number, item):
+    db.execute('DELETE FROM archive_files WHERE id=?', (item['id'],))
+    db.execute('INSERT OR IGNORE INTO archive_exclusions VALUES(?,?,?)', (section,number,item['path']))
+
+
+def working_copy(db, section, number, source):
+    folder = Path(section_info(db, section)['directory']) / '04 中间生成材料' / number
+    target = folder / (uuid.uuid4().hex[:10] + '-' + source.name)
+    docs.atomic_write(target, source.read_bytes())
+    return target
+
+
+def edit_file(ws, db, section, data, action):
     number = number_of(data)
     row = next((r for r in checklist(db, section)['rows'] if r['number']==number),None)
     if not row and number=='08' and action=='archive-link':
@@ -344,19 +356,50 @@ def edit_file(db, section, data, action):
         if origin != '教师补充' and (db.execute("SELECT 1 FROM archive_files WHERE origin LIKE '本地生成%' AND checksum=?", (checksum,)).fetchone()
                 or (section_info(db,section)['directory'] and path.is_relative_to(Path(section_info(db,section)['directory'])/'04 中间生成材料'))):
             raise ValueError('本地生成件不能作为教务正式 PDF。')
+        if data.get('replace'):
+            old = next((f for f in row['files'] if f['path'] == data['replace']), None)
+            if not old or old['current'] != data.get('replaceCurrent'):
+                raise ValueError('原文件已变化，请刷新清单后重新选择。')
+            if any(f['path'] == str(path) for f in row['files'] if f is not old):
+                raise ValueError('该文件已关联，请选择其他文件。')
+            if old['role'] in ('Excel', '正式PDF') and role(number, path, origin) != old['role']:
+                raise ValueError('请使用相同类别的材料替换。')
+            unlink_file(db, section, number, old)
+        if path.is_relative_to((ws.directory / '预览缓存').resolve()):
+            path = working_copy(db, section, number, path)
         link(db, section, number, path, origin, checksum, row['print'])
     else:
         item = next((f for f in row['files'] if f['path'] == data['path']), None)
         if not item or item['current'] != data['current']:
             raise ValueError('文件已改变，请刷新清单。')
         if action == 'archive-unlink':
-            db.execute('DELETE FROM archive_files WHERE id=?', (item['id'],))
-            db.execute('INSERT OR IGNORE INTO archive_exclusions VALUES(?,?,?)', (section,number,item['path']))
+            unlink_file(db, section, number, item)
         else:
             if not item['current']:
                 raise ValueError('请先补齐可读取的文件。')
             link(db, section, number, Path(item['path']), item['origin'], item['current'],
                  bool(data['printing']), bool(data['approved']), bool(data['signed']))
+
+
+def open_material(ws, db, section, item):
+    source = Path(item['path']).resolve()
+    if item['role'] == '正式PDF':
+        copy = ws.directory / '预览缓存' / (uuid.uuid4().hex + source.suffix)
+        docs.atomic_write(copy, source.read_bytes())
+        return open_file(copy)
+    protected = [docs.TEMPLATES, ws.directory / '归档模板库', ws.directory / '预览缓存']
+    protected.extend(Path(row[0]) for row in db.execute('SELECT directory FROM archive_versions'))
+    shared = item['origin'] in ('课程考核任务', '原归档项目') and item['number'] in ('02', '03', '09')
+    shared = shared or db.execute('SELECT 1 FROM archive_files WHERE path=? AND section_id<>?',
+                                  (item['path'], section)).fetchone()
+    if shared or any(source.is_relative_to(folder.resolve()) for folder in protected):
+        number = item['number']
+        target = working_copy(db, section, number, source)
+        unlink_file(db, section, number, item)
+        link(db, section, number, target, item['origin'], item['current'], item['printing'],
+             item['approved'], item['signed'])
+        return open_file(target)
+    return open_file(source)
 
 
 def templates(ws, db):
@@ -843,14 +886,11 @@ def action(ws, action, data):
                 raise ValueError('文件已发生变化。')
             return open_file(folder / file['filename'])
         if action == 'archive-preview':
+            db.execute('BEGIN IMMEDIATE')
             item = next((f for row in checklist(db,section)['rows'] for f in row['files'] if f['path']==data['path']),None)
             if not item or not item['current']:
                 raise ValueError('文件不可读取。')
-            source = Path(item['path'])
-            copy = ws.directory / '预览缓存' / (uuid.uuid4().hex + source.suffix)
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, copy)
-            return open_file(copy)
+            return open_material(ws, db, section, item)
         if action == 'archive-view':
             report = checklist(db, section)
             return {'report':report, 'workflow':workflow(ws, db, section, report)}
@@ -879,7 +919,7 @@ def action(ws, action, data):
         if action == 'archive-rule':
             configure(db, section, data)
         elif action in ('archive-link', 'archive-review', 'archive-unlink', 'archive-resolve'):
-            edit_file(db, section, data, action)
+            edit_file(ws, db, section, data, action)
         else:
             raise ValueError('未知归档操作。')
         return checklist(db, section)

@@ -254,36 +254,67 @@ def total_column(tables):
     return sheet, table, column
 
 
-def simple_assignment_action(ws, data):
-    title = data.get('title')
+def prepare_assignment(db, section_id, title, maximum):
     if not isinstance(title, str) or not title.strip() or len(title.strip()) > 100:
         raise ValueError('请填写本次作业名称，最多 100 字。')
     title = title.strip()
+    maximum = rubrics.numeric(maximum, 10000)
+    if maximum <= 0:
+        raise ValueError('作业满分必须大于 0。')
+    rubric = {**rubrics.generic_rubric(), 'max': maximum}
+    for level in rubric['levels']:
+        level['min'] = level['min'] * maximum / 100
+    task = {'id': 0, 'title': title, 'kind': '平时作业', 'mode': '综合评分', 'rubric': rubric}
+    section = db.execute('SELECT offering_id FROM sections WHERE id=?', (section_id,)).fetchone()
+    if section is None:
+        raise ValueError('请选择教学班。')
+    offering = section['offering_id']
+    if db.execute('''SELECT 1 FROM tasks t LEFT JOIN assignment_task_sections a
+        ON a.task_id=t.id AND a.section_id=?
+        WHERE t.offering_id=? AND COALESCE(a.title,t.title)=?
+        AND (a.task_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM assignment_task_sections b WHERE b.task_id=t.id))''',
+                  (section_id,offering,title)).fetchone():
+        raise ValueError('该作业名称已存在，请填写本次新作业的名称。')
+    return offering, task
+
+
+def insert_assignment(db, section_id, offering, task):
+    title, rubric = task['title'], task['rubric']
+    # The course-level task title stays unique, while each class keeps its own display name.
+    stored_title = title
+    if db.execute('SELECT 1 FROM tasks WHERE offering_id=? AND title=?',(offering,stored_title)).fetchone():
+        code = db.execute('SELECT code FROM sections WHERE id=?',(section_id,)).fetchone()[0]
+        stored_title = f'{title}（{code}）'
+        suffix = 2
+        while db.execute('SELECT 1 FROM tasks WHERE offering_id=? AND title=?',(offering,stored_title)).fetchone():
+            stored_title = f'{title}（{code}-{suffix}）'
+            suffix += 1
+    task['id'] = db.execute('''INSERT INTO tasks(offering_id,title,kind,mode,rubric) VALUES(?,?,?,?,?) RETURNING id''',
+                           (offering, stored_title, task['kind'], task['mode'], packed(rubric))).fetchone()[0]
+    db.execute('INSERT INTO assignment_task_sections VALUES(?,?,?)',(task['id'],section_id,title))
+
+
+def add_assignment(ws, data):
+    from .assignment_summary import read_summary
+    section_id = data['section']
+    with ws.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        offering, task = prepare_assignment(db, section_id, data.get('title'), data.get('maximum'))
+        insert_assignment(db, section_id, offering, task)
+    return read_summary(ws, section_id)
+
+
+def simple_assignment_action(ws, data):
     phase = data.get('phase')
     if phase not in ('preview', 'commit'):
         raise ValueError('请先预览本次作业成绩。')
     name, fingerprint, tables = read_tables(data)
     sheet, table, column = total_column(tables)
-    maximum = rubrics.numeric(column['maximum'], 10000)
-    if maximum <= 0:
-        raise ValueError('成绩表中的满分无效，请检查原表。')
-    rubric = {**rubrics.generic_rubric(), 'max': maximum}
-    for level in rubric['levels']:
-        level['min'] = level['min'] * maximum / 100
-    task = {'id': 0, 'title': title, 'kind': '平时作业', 'mode': '综合评分', 'rubric': rubric}
     section_id = data['section']
     with ws.connect() as db:
         db.execute('BEGIN IMMEDIATE' if phase == 'commit' else 'BEGIN')
-        section = db.execute('SELECT offering_id FROM sections WHERE id=?', (section_id,)).fetchone()
-        if section is None:
-            raise ValueError('请选择教学班。')
-        offering = section['offering_id']
-        if db.execute('''SELECT 1 FROM tasks t LEFT JOIN assignment_task_sections a
-            ON a.task_id=t.id AND a.section_id=?
-            WHERE t.offering_id=? AND COALESCE(a.title,t.title)=?
-            AND (a.task_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM assignment_task_sections b WHERE b.task_id=t.id))''',
-                      (section_id,offering,title)).fetchone():
-            raise ValueError('该作业名称已存在，请填写本次新作业的名称。')
+        offering, task = prepare_assignment(db, section_id, data.get('title'), column['maximum'])
+        title, maximum = task['title'], task['rubric']['max']
         roster = {student['number']: student for student in ws.students(db, offering) if student['section_id'] == section_id}
         results, counts, pending = evaluate(table, [(column['index'], task, maximum)], roster, set())
         signature = hashlib.sha256(packed([fingerprint, section_id, title, sheet, column, results]).encode()).hexdigest()
@@ -293,22 +324,11 @@ def simple_assignment_action(ws, data):
             raise ValueError('文件或班级名单已变化，请重新预览。')
         if not pending:
             raise ValueError('没有可导入的成绩，请核对表格中的学生信息。')
-        # The course-level task title stays unique, while each class keeps its own display name.
-        stored_title = title
-        if db.execute('SELECT 1 FROM tasks WHERE offering_id=? AND title=?',(offering,stored_title)).fetchone():
-            code = db.execute('SELECT code FROM sections WHERE id=?',(section_id,)).fetchone()[0]
-            stored_title = f'{title}（{code}）'
-            suffix = 2
-            while db.execute('SELECT 1 FROM tasks WHERE offering_id=? AND title=?',(offering,stored_title)).fetchone():
-                stored_title = f'{title}（{code}-{suffix}）'
-                suffix += 1
-        task['id'] = db.execute('''INSERT INTO tasks(offering_id,title,kind,mode,rubric) VALUES(?,?,?,?,?) RETURNING id''',
-                               (offering, stored_title, task['kind'], task['mode'], packed(rubric))).fetchone()[0]
-        db.execute('INSERT INTO assignment_task_sections VALUES(?,?,?)',(task['id'],section_id,title))
+        insert_assignment(db, section_id, offering, task)
         source = ws.source(db, '学习通作业成绩', f'upload:{fingerprint}/{name}', offering, section_id)
         for enrollment, entries in pending.items():
             _, score, raw, _ = entries[0]
-            appraisal = rubrics.appraisal_text(rubrics.overall_words(rubric, score))
+            appraisal = rubrics.appraisal_text(rubrics.overall_words(task['rubric'], score))
             ws.record_score(db, task, enrollment, None, score, [], appraisal, total_only=True)
             previous = db.execute('SELECT details FROM imported_rows WHERE source_id=? AND enrollment_id=?',
                                   (source, enrollment)).fetchone()

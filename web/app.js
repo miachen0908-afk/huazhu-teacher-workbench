@@ -211,12 +211,12 @@ function acceptancePage(){
       const data=`data-id="${r.number}" data-index="${index}"`;
       return `<div class="file-index"><div><strong>${safe(f.name)}</strong><span class="row-sub">${safe(f.origin)} · ${safe(f.role)} · ${f.printing?'打印':'免打印'}</span></div>
         <span title="${safe(f.issue||'')}">${f.issue?tag(f.issue.startsWith('无法读取：')?'文件不可读':f.issue,'warn'):tag('已审核','good')}</span>
-        <div class="actions">${btn('预览','archive-preview',{className:'small',data:`data-path="${safe(f.path)}" ${f.current?'':'disabled'}`})}
+        <div class="actions">${btn(f.role==='正式PDF'?'预览':'打开编辑','archive-preview',{className:'small',data:`data-path="${safe(f.path)}" ${f.current?'':'disabled'}`})}
         ${btn('核对','archive-review',{className:'small',data})}${btn('取消关联','archive-unlink',{className:'small',data})}</div></div>`;
     }).join('');
     return `<tr><td class="nobr">${r.number}</td><td><strong>${safe(r.name)}</strong><span class="row-sub">${r.signature?'须签字或审批':'须审核'} · ${r.files.length} 份</span></td><td>${files}${r.number==='10'&&r.applicable?'<p class="subtle">请单独补充归档材料。作品评阅文件不自动纳入。</p>':''}${r.applicable?r.missing.map(m=>`<p class="archive-alert">${safe(m)}</p>`).join(''):''}</td>
       <td>${tag(r.status,r.status==='已验收'?'good':r.status==='不适用'?'':'warn')}</td>
-      <td><div class="actions">${btn('补充文件','archive-link',{className:'small',data:`data-id="${r.number}"`})}${btn('配置','archive-rule',{className:'small',data:`data-id="${r.number}"`})}</div></td></tr>`;
+      <td><div class="actions">${btn(r.files.length?'补充或替换':'补充文件','archive-link',{className:'small',data:`data-id="${r.number}"`})}${btn('配置','archive-rule',{className:'small',data:`data-id="${r.number}"`})}</div></td></tr>`;
   }).join('');
   const actions=section.project?btn('生成预归档草稿','archive-publish',{data:'data-draft="1"'})+
     btn('生成正式归档文件夹','archive-publish',{className:'primary',data:ready?'':'disabled'}):'';
@@ -240,7 +240,12 @@ function archiveDialog(button){
     Object.entries(archiveFields).map(([key,label])=>`<label><input type="checkbox" name="fields" value="${key}"> ${label} · {{${key}}}</label>`).join(''),'保存模板'));
   if(action==='archive-link'){
     const official={'04':'教务正式成绩单','06-1':'教务质量分析'}[id];
-    return showDialog('补充文件',form(action,number+pathField()+select('origin','文件来源',option('教师补充','教师补充')+(official?option(official,official+' PDF（已从教务系统下载）'):'')),'关联文件'));
+    const files=row.files;
+    const replacement=files.length?select('replace','处理方式',
+      files.map(f=>option(f.path,'替换 '+f.name)).join('')+option('','新增一份文件')):'';
+    return showDialog(files.length?'补充或替换文件':'补充文件',form(action,number+replacement+pathField()+
+      select('origin','文件来源',option('教师补充','教师补充')+(official?option(official,official+' PDF（已从教务系统下载）'):''))+
+      (files.length?'<p class="subtle">替换后保留原文件，新文件进入待审核状态。</p>':''),'确认关联'));
   }
   if(action==='archive-review')return showDialog('核对文件',form(action,number+hidden('path',item.path)+hidden('current',item.current)+
     `<p>${safe(item.name)} · ${safe(item.origin)}</p>`+archiveCheckbox('approved','已核对内容、来源与教学班',item.approved)+
@@ -415,6 +420,17 @@ function materialRow(section,item){
 }
 const materialUrl=(project,number)=>`materials/${project}/${number}`;
 async function refreshMaterialProject(){
+  if(state.page==='acceptance'&&!dialog.open&&archiveReport){
+    try{
+      const section=state.archiveSection;
+      const report=await api('archive-checklist',{section});
+      if(state.page==='acceptance'&&section===state.archiveSection&&!dialog.open&&report.signature!==archiveReport.signature){
+        archiveReport=report;
+        draw();
+      }
+    }catch(error){message(error.message,true);}
+    return;
+  }
   if(state.page!=='home'||!state.project||dialog.open) return;
   try{await reload();draw();}catch(error){message(error.message,true);}
 }
@@ -874,6 +890,17 @@ function aiStart(purpose,{context={},section=null,text='',apply=null,scope='',la
 function aiInput(){
   const f=aiFlow;
   if(f.purpose==='test')return aiPreviewRequest('');
+  if(f.purpose==='assignment-comments'){
+    const c=f.context;
+    showDialog('一键 AI 评语',form('ai-assignment-prepare',`
+      <p class="subtle">按本班已保存的平时作业平均分生成五档综合点评。可填入 ${f.targets.length} 人，跳过已有点评和缺分的学生。</p>
+      ${textArea('task','作业任务',c.task,2)}
+      ${textArea('requirements','作业要求',c.requirements,3,'例如：提交昼夜两张效果图，保持构图一致')}
+      ${textArea('keywords','关键词',c.keywords,2,'例如：光比、空间层次、色温')}
+    `,'预览发送内容'));
+    for(const input of $$('textarea',dialog))input.required=true;
+    return;
+  }
   showDialog(f.label,form('ai-prepare',`
     <p class="subtle">下一步先预览发送文字，再由老师确认调用。每次请求独立计费；不会自动批量运行。</p>
     ${f.purpose==='rubric'?select('mode','工作方式',option('recognize','从原文识别',f.mode)+option('define','根据要求拟定建议',f.mode))+
@@ -899,14 +926,18 @@ async function aiPreviewRequest(text,mode=aiFlow.mode){
 function aiResultView(response){
   const f=aiFlow;f.response=response;
   const result=response.result;
-  const fields=f.purpose==='quality'?qualityEdit.editor.map(p=>textArea('ai_result_'+p.key,p.label,result[p.key],5)).join(''):
+  const fields=f.purpose==='assignment-comments'?f.levels.map(([min,name],i)=>{
+    const count=f.targets.filter(row=>row.band===name).length;
+    const range=i?`${min} 至不足 ${f.levels[i-1][0]} 分`:`${min} 分及以上`;
+    return textArea(name,`${name} · ${range} · ${count} 人`,result[name],3);
+  }).join(''):f.purpose==='quality'?qualityEdit.editor.map(p=>textArea('ai_result_'+p.key,p.label,result[p.key],5)).join(''):
     f.purpose==='rubric'?`<p class="subtle">进入评分标准编辑器后，可逐项修改并保存。AI 草稿的维度分值一律留空，请明确填写。</p><pre class="ai-json">${safe(JSON.stringify(result,null,2))}</pre>`:
     textArea('ai_result','生成结果',result.comment,7);
   const usage=Object.entries(response.usage).map(([k,v])=>k+': '+v).join(' · ');
   showDialog(f.purpose==='test'?'连接测试结果':'核对 AI 草稿',form('ai-apply',`
     <p class="subtle">${safe(response.model)}${usage?' · '+safe(usage):''}</p>${fields}
     <p class="subtle">请核对事实和措辞，生成结果尚未写入业务数据。</p>${btn('返回修改并重新预览','ai-back-input',{className:'small'})}`,
-    f.purpose==='test'?'完成':f.purpose==='rubric'?'进入评分标准编辑':'采用草稿'),true);
+    f.purpose==='assignment-comments'?'填入空白点评':f.purpose==='test'?'完成':f.purpose==='rubric'?'进入评分标准编辑':'采用草稿'),true);
 }
 function aiReviewComment(scope){
   let context,existing='',apply;
@@ -927,6 +958,33 @@ function aiReviewComment(scope){
       const input=$(`[name="${draft.report?'report-note':'note'}"]`);input.value=text;input.dispatchEvent(new Event('input',{bubbles:true}));};
   }
   aiStart('comment',{context,text:existing,apply,label:'AI 生成评语'});
+}
+function aiAssignmentBatch(){
+  if(state.assignmentSaving||state.assignmentScores.size)throw new Error('请先保存成绩修改。');
+  const summary=state.assignmentSummary;
+  const targets=summary.rows.filter(row=>row.average!=null&&
+    !(state.assignmentEdits.get(row.id)?.comment??row.comment).trim()).map(row=>({
+      id:row.id,band:summary.levels.find(([min])=>row.average>=min)[1]
+    }));
+  if(!targets.length)throw new Error('没有可填入的空白点评，请检查成绩是否齐全。');
+  aiFlow={purpose:'assignment-comments',context:{task:summary.tasks.map(t=>t.title).join('、'),requirements:'',keywords:''},
+    targets,levels:summary.levels,summary,previous:null,busy:false};
+  aiInput();
+}
+function applyAssignmentBatch(flow,value){
+  if(state.assignmentSummary!==flow.summary||state.assignmentScores.size||state.assignmentSaving)
+    throw new Error('班级或成绩已变化，请重新生成。');
+  const comments=new Map(flow.levels.map(([,name])=>[name,value(name)]));
+  if([...comments.values()].some(text=>!text))throw new Error('请补齐五档评语。');
+  const inputs=flow.targets.map(({id,band})=>({input:$(`[data-assignment-comment="${id}"]`),text:comments.get(band)}));
+  if(inputs.some(({input})=>!input||input.value.trim()))throw new Error('点评已变化，请重新生成。');
+  for(const {input,text} of inputs){
+    input.value=text;
+    editAssignmentComment(input);
+  }
+  dialog.close();
+  aiFlow=null;
+  message(`已填入 ${inputs.length} 人的点评，请核对后保存修改`);
 }
 function aiAssignmentComment(studentId){
   const data=state.assignmentSummary,section=state.section;
@@ -1038,7 +1096,9 @@ function assignmentsPage(){
   const section=course?.sections.find(item=>item.id===state.section);
   const data=state.assignmentSummary?.section.id===state.section?state.assignmentSummary:null;
   const tasks=data?.tasks||[];
-  const actions=btn('导入学习通平时成绩','assignment-import',{className:'primary',glyph:'upload',data:section?'':'disabled'})+
+  const actions=btn('一键 AI 评语','ai-assignment-batch',{data:tasks.length?'':'disabled'})+
+    btn('手动添加作业','assignment-add',{data:data?'':'disabled'})+
+    btn('导入学习通平时成绩','assignment-import',{className:'primary',glyph:'upload',data:section?'':'disabled'})+
     btn('导出平时作业点评表','export-appraisals',{glyph:'file',data:section&&tasks.length?'':'disabled'});
   const heading=title('平时作业','',actions);
   if(!course) return heading+`<section class="panel">${empty('请先在课程管理中导入课表。')}</section>`;
@@ -1064,14 +1124,14 @@ function assignmentsPage(){
   return heading+filters+`<form data-form="assignment-summary" class="panel grade-panel" id="assignment-appraisal">
     <div class="assignment-sheet-title"><h2>${safe(data?.title||'平时作业点评表')}</h2></div>
     <div class="assignment-sheet-toolbar">
-      <p class="subtle">${tasks.length?'各次分数折为百分制，齐全后等权平均。':'点击「导入学习通平时成绩」新建首次作业。'}</p>
+      <p class="subtle">${tasks.length?'各次分数折为百分制，齐全后等权平均。':'手动添加作业或导入学习通成绩后，可在表格中逐人录分。'}</p>
       <div class="actions">${btn('编辑学生名单','assignment-roster',{className:'small',data:data?'':'disabled'})}<span class="subtle" id="assignment-status" role="status">${assignmentChangeCount()?`${assignmentChangeCount()} 项待保存`:''}</span>
         <button class="button small" type="submit" ${assignmentChangeCount()?'':'disabled'}>保存修改</button></div>
     </div>
     <div class="form-error" role="alert"></div>
     <div class="table-wrap"><table class="grade-table assignment-table"><thead><tr>
       <th scope="col">序号</th><th scope="col">学号</th><th scope="col">姓名</th>
-      ${tasks.map((task,index)=>`<th scope="col">第 ${index+1} 次<span class="row-sub">${safe(task.title)}</span>
+      ${tasks.map((task,index)=>`<th scope="col">第 ${index+1} 次<span class="row-sub">${safe(task.title)} · 满分 ${natural(task.maximum)}</span>
         <div class="assignment-column-actions">
           ${btn('➖','assignment-delete-column',{className:'small',title:`删除「${task.title}」整列成绩`,
             data:`data-id="${task.id}" aria-label="删除「${safe(task.title)}」整列成绩"`})}</div></th>`).join('')}
@@ -1654,15 +1714,18 @@ let assignmentDraft;
 function reviewSectionOptions(selected=state.section){
   return option('','请选择教学班',selected)+offering().sections.map(s=>option(s.id,`${s.code} · ${s.name}`,selected)).join('');
 }
-function showAssignmentUpload(){
-  assignmentDraft=null;
+function nextAssignmentTitle(){
   const tasks=state.assignmentSummary?.section.id===state.section?state.assignmentSummary.tasks:[];
   let number=tasks.length+1;
   while(tasks.some(task=>task.title===`第${number}次平时作业`)) number++;
+  return `第${number}次平时作业`;
+}
+function showAssignmentUpload(){
+  assignmentDraft=null;
   const section=sectionBy(state.section);
   showDialog('导入学习通平时成绩',form('assignment-inspect',`
     <p class="subtle">${safe(offering().name)} · ${safe(section?.code||'')}</p>
-    ${field('title','本次作业名称',`第${number}次平时作业`,'required maxlength="100"')}
+    ${field('title','本次作业名称',nextAssignmentTitle(),'required maxlength="100"')}
     ${rawInput('assignments',state.section)}
     <label class="label"><span>或上传其他位置的学习通成绩表</span><input type="file" name="file" accept=".xlsx,.xls,.csv,.tsv,.docx,.doc">
       <small>主要支持 Excel（.xlsx、.xls），最大 8 MB。也可读取 CSV、TSV 和 Word 表格。</small></label>
@@ -2115,6 +2178,7 @@ async function handleButton(button){
       if(!confirm('清除本机 AI 设置和密钥？已保存的评语与成绩保留。'))return;
       aiSettings=await api('ai-settings-clear',{});return draw();
     case 'ai-review':return aiReviewComment(button.dataset.scope);
+    case 'ai-assignment-batch':return aiAssignmentBatch();
     case 'ai-assignment':return aiAssignmentComment(number);
     case 'ai-quality':return aiQuality();
     case 'ai-rubric':return aiRubric(button.dataset.scope||'');
@@ -2202,7 +2266,15 @@ async function handleButton(button){
     case 'archive-template-generate':
       await api('archive-generate',{section:state.archiveSection,kind:'template',template:id});
       await loadArchive();draw();return message('已保存中间材料，请在归档验收中核对。');
-    case 'archive-preview':return api(action,{section:state.archiveSection,path:button.dataset.path});
+    case 'archive-preview': {
+      const result=await api(action,{section:state.archiveSection,path:button.dataset.path});
+      if(result.path!==button.dataset.path&&button.textContent.trim()!=='预览'){
+        await loadArchive();
+        draw();
+        message('已打开本班工作副本，保存后可直接再次打开。');
+      }
+      return;
+    }
     case 'archive-open':return api(action,{section:state.archiveSection,version:number,filename:button.dataset.filename});
     case 'archive-unlink': {
       const file=archiveReport.rows.find(r=>r.number===id).files[+button.dataset.index];
@@ -2257,6 +2329,15 @@ async function handleButton(button){
       return;
     }
     case 'export-appraisals': if(await flushReviewScore()&&leaveDraft()) return exportAppraisals(state.section);return;
+    case 'assignment-add': {
+      if(state.assignmentSaving||assignmentChangeCount()) throw new Error('请先保存成绩和点评修改。');
+      const section=state.assignmentSummary.section;
+      return showDialog('手动添加作业',form('assignment-add',`
+        <p class="subtle">${safe(section.course)} · ${safe(section.code)} · ${safe(section.name)}</p>
+        ${field('title','作业名称',nextAssignmentTitle(),'required maxlength="100"')}
+        ${field('maximum','作业满分',100,'type="number" min="0" max="10000" step="any" required')}
+        <p class="subtle">添加后在新列录入成绩，点击「保存修改」更新平均分。</p>`,'添加作业'));
+    }
     case 'assignment-import':
       if(state.page==='platforms'){state.section=number;state.offering=sectionBy(number).offer.id;await navigate('review-assignments');}
       if(state.assignmentSaving||assignmentChangeCount()) throw new Error('请先保存修改，再导入成绩。');
@@ -2570,6 +2651,9 @@ async function submitForm(target, submitter){
   switch(type){
     case 'ai-settings-save':
       aiSettings=await api(type,{...Object.fromEntries(values),enabled:values.has('enabled')});draw();return message('AI 设置已加密保存');
+    case 'ai-assignment-prepare':
+      aiFlow.context={task:value('task'),requirements:value('requirements'),keywords:value('keywords')};
+      return aiPreviewRequest('');
     case 'ai-prepare':return aiPreviewRequest(value('ai_text'),value('mode')||'recognize');
     case 'ai-send':{
       const flow=aiFlow;
@@ -2583,6 +2667,7 @@ async function submitForm(target, submitter){
     }
     case 'ai-apply':{
       const flow=aiFlow,result=flow.response.result;
+      if(flow.purpose==='assignment-comments')return applyAssignmentBatch(flow,value);
       let output=flow.purpose==='quality'?Object.fromEntries(qualityEdit.editor.map(p=>[p.key,value('ai_result_'+p.key)])):
         flow.purpose==='rubric'?result:value('ai_result');
       aiRestoreDialog(flow.previous);
@@ -2617,6 +2702,11 @@ async function submitForm(target, submitter){
       const payload={...Object.fromEntries(values),section:state.archiveSection};
       for(const key of ['applicable','signature','printing','approved','signed','print','assessmentScope','merge','draft']){
         if(type!=='archive-publish'||key!=='signature')payload[key]=values.has(key)&&value(key)!=='';
+      }
+      if(type==='archive-link'&&payload.replace){
+        const old=archiveReport.rows.find(r=>r.number===payload.number).files.find(f=>f.path===payload.replace);
+        payload.replaceCurrent=old.current;
+        if(old.role==='正式PDF')payload.origin=old.origin;
       }
       if(type==='archive-template-add')payload.fields=values.getAll('fields');
       if(type==='archive-print')payload.selected=values.getAll('selected');
@@ -2830,6 +2920,18 @@ async function submitForm(target, submitter){
         state.assignmentSaving=false;
         target.inert=false;
       }
+    }
+    case 'assignment-add': {
+      const section=state.section;
+      const summary=await api('assignment-add',{section,title:value('title'),maximum:Number(value('maximum'))});
+      dialog.close();
+      await reload();
+      if(state.page!=='review-assignments'||state.section!==section)return;
+      state.assignmentSummary=summary;
+      draw();
+      const column=summary.tasks.find(task=>task.title===value('title'));
+      $(`[data-assignment-score="${column.id}"]`)?.focus();
+      return message('已添加作业，请录入成绩并保存修改');
     }
     case 'assignment-inspect': {
       const section=state.section;

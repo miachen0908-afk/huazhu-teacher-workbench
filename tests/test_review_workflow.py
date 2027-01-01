@@ -15,6 +15,7 @@ from archive_app.grades import gradebook, save_inputs
 from archive_app.rubrics import validate_rubric
 from archive_app.task_documents import WordHTMLTables
 from archive_app.workspace import Workspace, packed
+from archive_app.server import application_action
 
 
 def word_grades(rows):
@@ -178,6 +179,23 @@ class ReviewWorkflowTests(unittest.TestCase):
             'comments': [{'student': 1, 'comment': '综合评价', 'original': ''}]})
         self.assertEqual(after['rows'][0]['average'], 90)
         self.assertEqual(after['rows'][0]['comment'], '综合评价')
+
+    def test_manual_assignment_is_class_scoped_and_counts_toward_grade(self):
+        with self.workspace.connect() as db:
+            db.execute("DELETE FROM tasks WHERE kind='平时作业'")
+        data = {'section': 1, 'title': '练习', 'maximum': 20}
+        summary = application_action(self.workspace, 'assignment-add', data)
+        self.assertEqual(read_summary(self.workspace, 2)['tasks'], [])
+        with self.assertRaisesRegex(ValueError, '已存在'):
+            application_action(self.workspace, 'assignment-add', data)
+        application_action(self.workspace, 'assignment-add', {**data, 'section': 2})
+        task = summary['tasks'][0]
+        column = {'task': task['id'], 'revision': task['revision'],
+                  'updates': [{'student': 1, 'score': 17.5}, {'student': 2, 'score': 0}]}
+        result = save_sheet(self.workspace, 1, {'columns': [column]})
+        self.assertEqual([r['average'] for r in result['rows'][:3]], [87.5, 0, None])
+        self.assertEqual(gradebook(self.workspace, 1)[0]['rows'][0]['defaults']['assignments'], 87.5)
+        self.assertIsNone(read_summary(self.workspace, 2)['rows'][0]['average'])
 
     def test_simple_import_uses_total_excludes_ids_and_creates_on_confirm(self):
         with self.workspace.connect() as db:

@@ -390,6 +390,8 @@ def application_action(ws, action, data):
         return open_local_folder(folder)
     if action == 'archive-location':
         return ws.set_archive_location(data['path'], data['copy_projects'])
+    if action == 'assignment-add':
+        return assignment_import.add_assignment(ws, data)
     if action == 'assignment-scores':
         data=upload_input(data)
         return save_import_upload(ws,data,'assignments',assignment_import.assignment_action(ws, data))

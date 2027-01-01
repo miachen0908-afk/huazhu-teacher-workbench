@@ -17,6 +17,7 @@ import certifi
 from cryptography.fernet import Fernet, InvalidToken
 
 from .automation.session_store import private_write
+from .rubrics import LEVELS
 
 PROTOCOLS = {'openai': 'OpenAI 兼容', 'anthropic': 'Claude Messages', 'gemini': 'Gemini'}
 PRESETS = [
@@ -207,6 +208,25 @@ def preview(ws, data):
                   '不能仅凭分布断言教学成因或试题信效度；教学改进写为建议，不虚构已实施的措施。'
                   '返回 {"assessment":"命题质量分析","exam":"卷面成绩分析","teaching":"教学质量分析","improvements":"拟改进措施"}。\n'
                   + json.dumps(facts, ensure_ascii=False) + '\n教师补充事实：\n' + text)
+    elif purpose == 'assignment-comments':
+        context = data.get('context')
+        if not isinstance(context, dict):
+            raise ValueError('请填写作业任务、要求和关键词。')
+        material = {}
+        for key in ('task', 'requirements', 'keywords'):
+            value = context.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError('请填写作业任务、要求和关键词。')
+            material[key] = value.strip()
+        bands = {name: f'{minimum}分及以上' if index == 0 else
+                 f'{minimum}分至不足{LEVELS[index-1][0]}分'
+                 for index, (minimum, name) in enumerate(LEVELS)}
+        prompt = ('为同一批平时作业按百分制平均成绩的五个档次分别写一条中文综合点评。'
+                  '结合任务、要求和关键词，体现不同档次的完成程度，每条约60至100字，给出具体改进建议。'
+                  '不虚构学生表现，不把要求当作已完成的事实，不写姓名、学号或具体分数。'
+                  '只返回一个JSON对象，键为以下档次名称，值为对应评语正文。\n'
+                  + json.dumps(bands, ensure_ascii=False) + '\n作业材料：\n'
+                  + json.dumps(material, ensure_ascii=False))
     elif purpose == 'comment':
         if not text:
             raise ValueError('请填写教师实际观察，再生成评语。')
@@ -342,6 +362,11 @@ def clean_result(purpose, result):
         if not isinstance(value, str) or len(value) > maximum:
             raise ValueError('AI 草稿格式无效或文字过长，未采用结果。')
         return value.strip()
+    if purpose == 'assignment-comments':
+        comments = {name: text(result.get(name), 1000) for _, name in LEVELS}
+        if not all(comments.values()):
+            raise ValueError('AI 未完整返回五档评语，请重新预览。')
+        return comments
     if purpose in ('comment', 'test'):
         body = text(result.get('comment'), 4000)
         if not body:
