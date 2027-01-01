@@ -90,10 +90,12 @@ class AcceptanceTests(unittest.TestCase):
         self.assertFalse(self.action('checklist')['ready'])
         for row in report['rows']:
             number = row['number']
-            if not row['files'] or number in ('04','11'):
-                origin = {'04':'教务正式成绩单','11':'教务质量分析'}.get(number,'教师补充')
+            if not row['applicable']:
+                continue
+            if not row['files'] or number in ('04','06-1'):
+                origin = {'04':'教务正式成绩单','06-1':'教务质量分析'}.get(number,'教师补充')
                 self.action('link',number=number,path=str(self.pdf(number)),origin=origin)
-            for item in self.action('checklist')['rows'][int(number)-1]['files']:
+            for item in next(r for r in self.action('checklist')['rows'] if r['number']==number)['files']:
                 self.approve(number,item)
         report = self.action('checklist')
         self.assertTrue(report['ready'])
@@ -161,20 +163,20 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_template_fill_and_official_source_protection(self):
         from archive_app import material_documents as docs
-        for number in ('02','03','07'):
+        for number in ('02','03'):
             result = self.action('generate',kind='template',template='school-'+number)
             document = docs.word_content(Path(result['path']).read_bytes())
             self.assertIn('测试课程',''.join(document.itertext()))
-            self.assertFalse(self.action('checklist')['rows'][int(number)-1]['files'][0]['approved'])
+            self.assertFalse(next(r for r in self.action('checklist')['rows'] if r['number']==number)['files'][0]['approved'])
         local_pdf = self.pdf('本地分析')
         from archive_app import acceptance
         with self.ws.connect() as db:
-            acceptance.link(db,1,'11',local_pdf,'本地生成 · 质量分析',acceptance.digest(local_pdf),True)
+            acceptance.link(db,1,'06-1',local_pdf,'本地生成 · 质量分析',acceptance.digest(local_pdf),True)
         local = {'path':local_pdf}
         alias = self.root/'另存.pdf'
         alias.write_bytes(Path(local['path']).read_bytes())
         with self.assertRaisesRegex(ValueError,'本地生成件'):
-            self.action('link',number='11',path=str(alias),origin='教务质量分析')
+            self.action('link',number='06-1',path=str(alias),origin='教务质量分析')
 
     def test_review_originals_are_excluded_even_after_previous_approval(self):
         video = self.root / '作品.mp4'
@@ -187,13 +189,13 @@ class AcceptanceTests(unittest.TestCase):
             db.execute("""INSERT INTO archive_files(section_id,number,path,origin,checksum,approved)
                 VALUES(1,'10',?,'作品评阅','old',1)""", (str(report),))
         with patch('archive_app.acceptance.check_file') as check:
-            self.assertEqual(self.action('checklist')['rows'][9]['files'], [])
+            self.assertEqual(self.action('checklist')['rows'][10]['files'], [])
             self.action('dashboard', term='测试学期')
             check.assert_not_called()
         self.assertEqual(len(self.ws.review(1)['files']), 2)
         manual = self.pdf('归档说明')
         result = self.action('link',number='10',path=str(manual))
-        self.assertEqual([item['name'] for item in result['rows'][9]['files']], [manual.name])
+        self.assertEqual([item['name'] for item in result['rows'][10]['files']], [manual.name])
 
     def test_process_preserves_original_and_rejects_changed_roster(self):
         from zipfile import ZipFile
@@ -288,14 +290,48 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'学生位置'):
             self.action('process-preview',path=str(self.process_template(1)))
 
+    def test_archive_mapping_and_exam_record(self):
+        from archive_app import acceptance, material_documents as docs
+        with self.ws.connect() as db:
+            db.execute("UPDATE sections SET expected=45 WHERE id=1")
+            db.execute("DELETE FROM archive_mapping_migrated")
+            old = self.pdf('旧点名册')
+            acceptance.link(db,1,'06',old,'本地生成 · 上课点名册',acceptance.digest(old),True)
+            unknown = self.pdf('待核对')
+            acceptance.link(db,1,'06',unknown,'教师补充',acceptance.digest(unknown),True)
+        self.ws = Workspace(self.ws.directory)
+        report = self.action('checklist')
+        self.assertEqual(len(report['pending']),1)
+        rows = {r['number']:r for r in report['rows']}
+        self.assertEqual(rows['05-1']['files'][0]['path'],str(old))
+        self.assertFalse(rows['06']['files'])
+        self.action('resolve',number='06',file=report['pending'][0]['id'])
+        self.assertFalse(self.action('checklist')['pending'])
+        record = self.action('generate',kind='exam-record')
+        self.assertEqual(record['number'],'11')
+        xml = docs.word_content(Path(record['path']).read_bytes())
+        text = ''.join(xml.itertext())
+        self.assertIn('考试班级一班',text)
+        self.assertIn('应考人数1',text)
+        self.assertIn('实考人数实收试卷',text)
+        with self.ws.connect() as db:
+            db.execute("UPDATE offerings SET assessment='考试'")
+        rows = {r['number']:r for r in self.action('checklist')['rows']}
+        self.assertFalse(rows['11']['applicable'])
+        self.assertEqual(rows['07']['name'],'试卷评阅记录表')
+        with self.assertRaisesRegex(ValueError,'考查'):
+            self.action('generate',kind='exam-record')
+        blank = self.action('generate',kind='template',template='school-07')
+        self.assertEqual(Path(blank['path']).read_bytes(),(docs.TEMPLATES/'07.docx').read_bytes())
+
     def test_word_and_review_exports_are_registered(self):
         from archive_app import quality_reports, material_documents
         quality_reports.save_text(self.ws,1,{'teaching':'教师手改内容'},{'teaching':None})
         result=self.action('generate',kind='quality')
         self.assertTrue(result['path'].endswith('.docx'))
         self.assertIn('教师手改内容',''.join(material_documents.word_content(Path(result['path']).read_bytes()).itertext()))
-        self.assertIn('缺少教务质量分析 PDF',self.action('checklist')['rows'][10]['missing'])
+        self.assertIn('缺少教务质量分析 PDF',next(r for r in self.action('checklist')['rows'] if r['number']=='06-1')['missing'])
         self.action('generate',kind='appraisal',task=1)
         self.action('generate',kind='assignment')
-        for index in (5,6):
+        for index in (6,8):
             self.assertEqual(self.action('checklist')['rows'][index]['files'][0]['issue'],'待审核')

@@ -16,11 +16,67 @@ from . import process_register, grade_exports, grades, material_documents as doc
 from .raw_materials import digest
 from .workspace import MATERIALS, name_segment, packed, path_input
 
-NUMBERS = [f'{i:02}' for i in range(1, 12)]
-OFFICIAL = {'04': '教务正式成绩单', '11': '教务质量分析'}
-SIGNATURES = {'02', '03', '07', '08', '11'}
+NUMBERS = ('01','02','03','04','05','05-1','06','06-1','07','08','09','10','11')
+OFFICIAL = {'04': '教务正式成绩单', '06-1': '教务质量分析'}
+SIGNATURES = {'02', '03', '06-1', '11'}
 EXCEL = {'.xls', '.xlsx'}
 TEMPLATES = EXCEL | {'.doc', '.docx', '.pdf'}
+
+
+def identify_material(path, origin):
+    """Use recorded provenance first, then recognizable document headings."""
+    if origin == '教务质量分析' or origin.startswith('本地生成 · 质量分析'):
+        return '06-1'
+    if origin == '本地生成 · 上课点名册':
+        return '05-1'
+    if origin == '本地生成 · 平时作业点评':
+        return '06'
+    if origin.startswith('本地生成 · 点评表 '):
+        return '07'
+    heading = path.name
+    if not path.is_file():
+        return None
+    try:
+        if path.suffix.lower() == '.docx':
+            heading = ''.join(docs.word_content(path.read_bytes()).itertext())[:250]
+        elif path.suffix.lower() == '.xlsx':
+            from openpyxl import load_workbook
+            book = load_workbook(path,read_only=True)
+            try:
+                heading = str(book.active['A1'].value or '')
+            finally:
+                book.close()
+    except (OSError, ValueError, KeyError, BadZipFile, ET.ParseError, RuntimeError, IndexError):
+        return None
+    for label, number in (('上课点名册','05-1'),('平时作业点评','06'),('期末作业点评','07'),
+                          ('试卷评阅记录表','07'),('考场情况记录表','11'),('课程考核质量分析','06-1')):
+        if label in heading:
+            return number
+    return None
+
+
+def migrate_archive_mapping(db):
+    if db.execute('SELECT 1 FROM archive_mapping_migrated').fetchone():
+        return
+    for item in db.execute("SELECT * FROM archive_files WHERE number IN ('06','07','08','11')").fetchall():
+        target = identify_material(Path(item['path']),item['origin'])
+        if target == '07':
+            exam = '考试' in section_info(db,item['section_id'])['assessment']
+            if (Path(item['path']).suffix.lower() in EXCEL) == exam:
+                target = None
+        if target and target != item['number']:
+            existing = db.execute('SELECT 1 FROM archive_files WHERE section_id=? AND number=? AND path=?',
+                                  (item['section_id'],target,item['path'])).fetchone()
+            if existing:
+                target = None
+            else:
+                db.execute('UPDATE archive_files SET number=? WHERE id=?',(target,item['id']))
+        if not target:
+            db.execute('INSERT INTO archive_pending_mapping VALUES(?)',(item['id'],))
+    for table in ('archive_rules','archive_assessment_rules'):
+        db.execute(f"UPDATE OR IGNORE {table} SET number='06-1' WHERE number='11'")
+        db.execute(f"UPDATE OR IGNORE {table} SET number='11' WHERE number='08'")
+    db.execute('INSERT INTO archive_mapping_migrated VALUES(1)')
 
 
 def section_info(db, section):
@@ -79,8 +135,18 @@ def rules(db, section):
         'SELECT * FROM archive_assessment_rules WHERE assessment=?', (assessment,))}
     saved.update({row['number']: json.loads(row['settings']) for row in db.execute(
         'SELECT * FROM archive_rules WHERE section_id=?', (section,))})
-    return {n: {'applicable': True, 'signature': n in SIGNATURES, 'print': True,
-                'name': MATERIALS[int(n)-1], 'separator': '-', **saved.get(n, {})} for n in NUMBERS}
+    exam = '考试' in assessment and '考查' not in assessment
+    names = {'05-1':'上课点名册', '06':'平时作业点评表', '06-1':'课程考核质量分析表',
+             '07':'试卷评阅记录表' if exam else '期末作业点评表', '11':'考场情况记录表'}
+    result = {}
+    for n in NUMBERS:
+        name = names[n] if n in names else MATERIALS[int(n)-1]
+        result[n] = {'applicable':True, 'signature':n in SIGNATURES or (n=='07' and exam),
+                     'print':True, 'name':name, 'separator':'-', **saved.get(n,{})}
+    result['07'].update(name=names['07'], signature=exam)
+    result['11'].update(name=names['11'], applicable='考查' in assessment)
+    result['08'].update(name='原考场情况记录表', applicable=False)
+    return result
 
 
 def role(number, path, origin):
@@ -113,7 +179,12 @@ def inspect_file(item, rule):
 def legacy_files(db, info, number, rule, paths):
     if not info['project']:
         return []
-    material = docs.material_info(db, info['project'], number)
+    if number in ('05-1','08'):
+        return []
+    if number == '07' and rule['name'] != '试卷评阅记录表':
+        return []
+    legacy_number = {'11':'08','06-1':'11'}.get(number,number)
+    material = docs.material_info(db, info['project'], legacy_number)
     folder = docs.folder_for(material)
     current = docs.path_for(material)
     candidates = sorted(p for p in folder.rglob('*') if docs.visible_file(p, folder)
@@ -137,12 +208,40 @@ def checklist(db, section):
     settings = rules(db, section)
     files = [dict(row) for row in db.execute(
         'SELECT * FROM archive_files WHERE section_id=? AND origin<>? ORDER BY id', (section,'作品评阅'))]
+    pending = {r[0] for r in db.execute('SELECT file_id FROM archive_pending_mapping')}
+    unresolved = [item for item in files if item['id'] in pending]
+    files = [item for item in files if item['id'] not in pending]
     rows = []
+    legacy_shared = {}
+    for key in ('06','06-1'):
+        for item in legacy_files(db,info,key,settings[key],set()):
+            path = item['path']
+            if any(f['path']==path for f in files+unresolved):
+                continue
+            if db.execute('SELECT 1 FROM archive_exclusions WHERE section_id=? AND path=?',(section,path)).fetchone():
+                continue
+            target = identify_material(Path(path),item['origin'])
+            if target in ('05-1','06','06-1'):
+                item['number'] = target
+                legacy_shared.setdefault(target,[]).append(item)
+            else:
+                unresolved.append(item)
     for number, rule in settings.items():
         items = [item for item in files if item['number'] == number]
         paths = {item['path'] for item in items}
         hidden = {r[0] for r in db.execute('SELECT path FROM archive_exclusions WHERE section_id=? AND number=?', (section,number))}
-        items.extend(item for item in legacy_files(db, info, number, rule, paths) if item['path'] not in hidden)
+        if number in ('05-1','06','06-1'):
+            legacy = legacy_shared.get(number,[])
+        else:
+            legacy = legacy_files(db, info, number, rule, paths)
+        if number == '11':
+            hidden.update(r[0] for r in db.execute("SELECT path FROM archive_exclusions WHERE section_id=? AND number='08'",(section,)))
+        if number == '08' and not items:
+            continue
+        if number in ('07','11') and any(item['origin'].startswith('本地生成') for item in items):
+            legacy = [item for item in legacy if item['approved'] or not item['checksum']
+                      or not Path(item['path']).is_file() or digest(item['path'])!=item['checksum']]
+        items.extend(item for item in legacy if item['path'] not in hidden)
         # Only the course assessment brief belongs in the archive automatically.
         # Student submissions remain in the review workspace, including earlier review links.
         if number == '09':
@@ -180,9 +279,9 @@ def checklist(db, section):
         entry['manifest'] = json.loads(entry['manifest'])
     required = [row for row in rows if row['applicable']]
     completed = sum(row['status'] == '已验收' for row in required)
-    signature = hashlib.sha256(packed(rows).encode()).hexdigest()
-    return dict(section=info, rows=rows, history=history, required=len(required), completed=completed,
-                ready=bool(required) and completed == len(required), signature=signature)
+    signature = hashlib.sha256(packed([rows,unresolved]).encode()).hexdigest()
+    return dict(section=info, rows=rows, pending=unresolved, history=history, required=len(required), completed=completed,
+                ready=bool(required) and not unresolved and completed == len(required), signature=signature)
 
 
 def link(db, section, number, path, origin, checksum, printing, approved=False, signed=False):
@@ -200,7 +299,7 @@ def configure(db, section, data):
     if not name or name_segment(name) != name or separator not in ('-', '.', '_'):
         raise ValueError('请填写有效材料名称和子编号分隔符。')
     if number in OFFICIAL and not data['applicable']:
-        raise ValueError('04 和 11 号正式材料必须归档。')
+        raise ValueError('04 和 06-1 号正式材料必须归档。')
     settings = dict(name=name, separator=separator, signature=bool(data['signature']),
                     applicable=bool(data['applicable']), print=bool(data['print']))
     targets = [section]
@@ -215,8 +314,26 @@ def configure(db, section, data):
 
 def edit_file(db, section, data, action):
     number = number_of(data)
-    row = checklist(db, section)['rows'][int(number)-1]
-    if action == 'archive-link':
+    row = next((r for r in checklist(db, section)['rows'] if r['number']==number),None)
+    if not row and number=='08' and action=='archive-link':
+        row = rules(db,section)[number]
+    if not row:
+        raise ValueError('请核对归档编号。')
+    if action == 'archive-resolve':
+        if not data.get('file'):
+            item = next((f for f in checklist(db,section)['pending'] if f['path']==data.get('path') and f['id'] is None),None)
+            if not item or not row['applicable']:
+                raise ValueError('请重新核对归档材料。')
+            path = Path(item['path'])
+            link(db,section,number,path,'原归档项目',check_file(path),row['print'])
+            return
+        item = db.execute('''SELECT f.* FROM archive_files f JOIN archive_pending_mapping p ON p.file_id=f.id
+            WHERE f.section_id=? AND f.id=?''',(section,int(data['file']))).fetchone()
+        if not item or not row['applicable']:
+            raise ValueError('请选择当前班级适用的材料编号。')
+        db.execute('UPDATE archive_files SET number=?,approved=0,signed=0 WHERE id=?',(number,item['id']))
+        db.execute('DELETE FROM archive_pending_mapping WHERE file_id=?',(item['id'],))
+    elif action == 'archive-link':
         path = path_input(data['path'])
         origin = data.get('origin', '教师补充')
         if origin not in ('教师补充', OFFICIAL.get(number)):
@@ -244,10 +361,11 @@ def edit_file(db, section, data, action):
 
 def templates(ws, db):
     result = []
-    for number, spec in docs.MANIFEST.items():
-        result.append(dict(id='school-'+number, number=number, name=MATERIALS[int(number)-1],
+    for key, spec in docs.MANIFEST.items():
+        number = '11' if key=='08' else key
+        result.append(dict(id='school-'+number, number=number, name=MATERIALS[int(key)-1],
                            version=spec['version'], assessment='全部', source=spec['source_name'],
-                           file_name=spec['file'], required_fields=list(material_fill.KEYS.get(number, ()))))
+                           file_name=spec['file'], required_fields=list(material_fill.KEYS.get(key, ()))))
     for row in db.execute('SELECT t.*,coalesce(d.displayed_at,t.created_at) displayed_at FROM archive_templates t LEFT JOIN archive_template_dates d ON d.template_id=t.id ORDER BY t.id DESC'):
         item = dict(row)
         item['required_fields'] = json.loads(item['required_fields'])
@@ -342,6 +460,10 @@ def fill_template(ws, db, info, item):
     if item['assessment'] not in ('全部', info['assessment']):
         raise ValueError('模板不适用于当前课程考核类型。')
     _, values, _ = material_fill.context(db, info['id'])
+    if item['id']=='school-07':
+        return source.read_bytes(), source.suffix
+    if item['id']=='school-11':
+        return exam_record(db,info), source.suffix
     missing = [material_fill.LABELS[key] for key in item['required_fields'] if not values.get(key)]
     if missing:
         raise ValueError('请先补充必填信息：' + '、'.join(missing))
@@ -401,12 +523,21 @@ def substitute(text, values):
     return text
 
 
+def exam_record(db, info):
+    if not rules(db,info['id'])['11']['applicable']:
+        raise ValueError('考场情况记录表仅适用于考查课程。')
+    record, values, _ = material_fill.context(db,info['id'])
+    if not record['enrolled']:
+        raise ValueError('请先核对本班正式名册。')
+    return material_fill.generate('08',values)
+
+
 def generate(ws, db, info, data):
     section = info['id']
     kind = data['kind']
     item = None
     if kind in ('register', 'process', 'attendance'):
-        number = {'register':'04', 'process':'05', 'attendance':'06'}[kind]
+        number = {'register':'04', 'process':'05', 'attendance':'05-1'}[kind]
         if kind == 'process':
             source, item = process_input(ws,db,data)
             payload, name = process_register.export(ws,section,source,data.get('signature'),item,data.get('choices'))
@@ -418,8 +549,12 @@ def generate(ws, db, info, data):
     elif kind == 'appraisal':
         number = '07'
         payload, name = grade_exports.export_appraisals(ws, int(data['task']), section)
-    elif kind == 'quality':
+    elif kind == 'exam-record':
         number = '11'
+        payload = exam_record(db,info)
+        name = name_segment(info['code']+'-'+info['course']+'-考场情况记录表')+'.docx'
+    elif kind == 'quality':
+        number = '06-1'
         payload, name = quality_reports.export_word(ws, section)
     elif kind == 'template':
         item = next((t for t in templates(ws, db) if str(t['id']) == str(data['template'])), None)
@@ -428,15 +563,22 @@ def generate(ws, db, info, data):
         number = item['number']
         if number == '05':
             raise ValueError('请从中间材料生成入口核对班级名单后填写过程表。')
+        if number == '08' and '考场情况' in item['name']:
+            number = '11'
         payload, suffix = fill_template(ws, db, info, item)
         name = name_segment(item['name']) + suffix
     else:
         raise ValueError('未知的材料类型。')
     labels = {'register':'成绩登记册','process':'过程性考核成绩','attendance':'上课点名册',
-              'assignment':'平时作业点评','appraisal':'点评表 '+str(data.get('task','')),'quality':'质量分析'}
+              'assignment':'平时作业点评','appraisal':'点评表 '+str(data.get('task','')),'quality':'质量分析','exam-record':'考场情况记录表'}
     origin = '本地生成 · ' + (item['name']+' '+item['version'] if kind == 'template' else labels[kind])
     if kind == 'appraisal':
         number = '06' if ws.task(db, int(data['task']))['kind']=='平时作业' else '07'
+    rule = rules(db,section)[number]
+    if number=='07' and (kind=='appraisal') != (rule['name']=='期末作业点评表'):
+        raise ValueError('请按当前考核类型选择 07 号材料。')
+    if number=='11' and not rule['applicable']:
+        raise ValueError('考场情况记录表仅适用于考查课程。')
     folder = Path(info['directory']) / '04 中间生成材料' / number
     path = folder / (uuid.uuid4().hex[:10] + '-' + name)
     docs.atomic_write(path, payload)
@@ -465,6 +607,8 @@ def publish(db, section, data):
     if data['signature'] != report['signature']:
         raise ValueError('材料已发生变化，请重新核对验收清单。')
     draft = bool(data.get('draft'))
+    if not draft and report['pending']:
+        raise ValueError('请先核对待确认的材料归属。')
     if not draft and not report['ready']:
         blocked = [row['number'] for row in report['rows'] if row['status'] not in ('已验收', '不适用')]
         raise ValueError('请先补齐并完成验收：' + '、'.join(blocked))
@@ -641,7 +785,7 @@ def workflow(ws, db, section, report=None):
         stage(status['confirmed'] and not status['missing'], scored or count and status['missing'] < count,
               bool(status['warnings']) and not status['confirmed']),
         stage(all(any(f['origin'].startswith('本地生成') for f in row['files']) for row in report['rows']
-                  if row['number'] in ('04','05','06','11') and row['applicable']), generated),
+                  if row['number'] in ('04','05','05-1','06','06-1','07','11') and row['applicable']), generated),
         stage(published, approved or generated, any(f['issue'] and not f['issue'].startswith('待')
             for row in report['rows'] if row['applicable'] for f in row['files']))]
     for record in records:
@@ -734,7 +878,7 @@ def action(ws, action, data):
             return print_output(ws, db, section, data)
         if action == 'archive-rule':
             configure(db, section, data)
-        elif action in ('archive-link', 'archive-review', 'archive-unlink'):
+        elif action in ('archive-link', 'archive-review', 'archive-unlink', 'archive-resolve'):
             edit_file(db, section, data, action)
         else:
             raise ValueError('未知归档操作。')

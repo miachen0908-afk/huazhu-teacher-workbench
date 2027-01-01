@@ -5,9 +5,15 @@ Collection and write-back selectors are added only after authenticated inspectio
 from urllib.parse import urlsplit, urlunsplit
 import re
 
+ACADEMIC_URLS = (
+    'https://kingojw.scauzj.edu.cn:801/',
+    'https://202.103.141.242:801/cas/login.action',
+)
+LEGACY_ACADEMIC_URL = 'http://202.103.141.242:801/frame/homes.action'
+
 PLATFORMS = {
     'academic': {'name': '华南农业大学珠江学院教务系统',
-                 'entry_url': 'http://202.103.141.242:801/frame/homes.action'},
+                 'entry_url': ACADEMIC_URLS[0]},
     'chaoxing': {'name': '超星学习通教师端',
                 'entry_url': 'https://passport2.chaoxing.com/login'},
 }

@@ -102,16 +102,22 @@ def grade(task, data, is_group=False):
         parts = [numeric(value, dimension['max']) for value, dimension in zip(raw, dimensions)]
         total = round(sum(parts), 6)
         overall = total / sum(d['max'] for d in dimensions) * maximum
-        phrases = list(overall_words(rubric, overall, data.get('overall_choices')))
+        use_tags = rubric.get('dimension_tags') is True
+        phrases = [] if use_tags else list(overall_words(rubric, overall, data.get('overall_choices')))
         choices = data.get('choices', [])
         for index, (value, dimension) in enumerate(zip(parts, dimensions)):
             level = level_index(rubric['levels'], value / dimension['max'] * maximum)
             words = dimension['words'][level]
-            if words:
+            if use_tags:
+                selected = choices[index] if index < len(choices) else []
+                if not isinstance(selected,list) or any(word not in words for word in selected):
+                    raise ValueError('分项评语与当前档次不符，请重新选择。')
+                phrases.extend(word for word in words if word in selected)
+            elif words:
                 selected = choices[index] if index < len(choices) else None
                 phrases.append(selected if selected in words else words[0])
     else:
         total = numeric(data.get('score'), maximum)
         parts = []
         phrases = overall_words(rubric, total, data.get('choices'))
-    return total, parts, appraisal_text(phrases)
+    return total, parts, appraisal_text(phrases) if phrases else ""

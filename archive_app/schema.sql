@@ -273,6 +273,9 @@ CREATE TABLE IF NOT EXISTS archive_template_dates (
 CREATE TABLE IF NOT EXISTS archive_template_history (
  path TEXT PRIMARY KEY, file_name TEXT NOT NULL, metadata TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS archive_mapping_migrated (
+ id INTEGER PRIMARY KEY CHECK(id=1)
+);
 CREATE TABLE IF NOT EXISTS archive_rules (
  section_id INTEGER NOT NULL REFERENCES sections, number TEXT NOT NULL, settings TEXT NOT NULL,
  PRIMARY KEY(section_id,number)
@@ -282,6 +285,9 @@ CREATE TABLE IF NOT EXISTS archive_files (
  path TEXT NOT NULL, origin TEXT NOT NULL, checksum TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0,
  signed INTEGER NOT NULL DEFAULT 0, printing INTEGER NOT NULL DEFAULT 1,
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(section_id,number,path)
+);
+CREATE TABLE IF NOT EXISTS archive_pending_mapping (
+ file_id INTEGER PRIMARY KEY REFERENCES archive_files ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS archive_versions (
  id INTEGER PRIMARY KEY, section_id INTEGER NOT NULL REFERENCES sections, version INTEGER NOT NULL,

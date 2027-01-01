@@ -29,6 +29,79 @@ class WorkSelectionTests(unittest.TestCase):
 
     def action(self,action,**data):return application_action(self.ws,action,{'task':1,**data})
 
+    def test_folder_number_and_name_with_class_and_assignment(self):
+        students = [{'id': 1, 'name': '张三', 'number': '230001'},
+                    {'id': 2, 'name': '李四', 'number': '230002'}]
+        match = review_import.folder_candidate
+        self.assertEqual(match('数字媒体2406班_张三_230001_期末作业', students), (1, ''))
+        for label in ('230001 李四', '2300019 张三', '张三 230002', '230001 230002'):
+            student, issue = match(label, students)
+            self.assertIsNone(student)
+            self.assertTrue(issue)
+
+    def test_personal_folder_matching_and_rescan(self):
+        with self.ws.connect() as db:
+            db.execute("INSERT INTO group_members VALUES(1,1,0)")
+        movie = self.file('第一组/张三/素材/李四.mp4')
+        report = self.file('第一组/张三/报告.pdf')
+        shared = self.file('第一组/成片.mp4')
+        other = self.file('230002 李四/作品.pdf')
+        data = dict(section=1,paths=[str(self.base/'作品'),str(movie.parent.parent)])
+        preview = self.action('personal-folders-preview',**data)
+        self.assertEqual(preview['shared'],1)
+        selected = {f['path']:f['student'] for f in preview['folders']}
+        self.assertEqual(set(selected.values()),{1,2})
+        def save(result):
+            return self.action('personal-folders-confirm',**data,selected=selected,signature=result['signature'])
+        self.assertEqual(save(preview)['files'],4)
+        files = {f['path']:f['enrollment_id'] for f in self.ws.review(1)['files']}
+        self.assertEqual(files,{str(movie):1,str(report):1,str(shared):None,str(other):2})
+        again = self.action('personal-folders-preview',**data)
+        self.assertEqual(save(again)['files'],0)
+        self.file('第一组/张三/补交.docx')
+        with self.assertRaisesRegex(ValueError,'变化'):
+            save(again)
+        self.assertEqual(save(self.action('personal-folders-preview',**data))['files'],1)
+        with self.ws.connect() as db:
+            db.execute('UPDATE work_files SET manual=1,enrollment_id=2 WHERE path=?',(str(report),))
+        preview = self.action('personal-folders-preview',**data)
+        conflict = next(f for f in preview['folders'] if f['student']==1)
+        self.assertEqual(conflict['issue'],'手动关联冲突')
+        self.assertIn('李四',conflict['conflicts'][0])
+        self.action('personal-folders-confirm',**data,signature=preview['signature'],selected={})
+        self.assertEqual(next(f for f in self.ws.review(1)['files'] if f['path']==str(report))['enrollment_id'],2)
+        self.assertEqual(save(preview)['files'],1)
+
+    def test_personal_folder_keeps_every_regular_file_format(self):
+        names = ['照片.JPG','报告.pdf','场景.c4d','说明.docx','文档.doc','素材/无扩展名','素材/工程.abc']
+        files = [self.file('230001/'+name) for name in names]
+        self.file('230001/.DS_Store')
+        self.file('230001/~$说明.docx')
+        self.file('公共/未识别.c4d')
+        data = dict(section=1,paths=[str(self.base/'作品')])
+        preview = self.action('personal-folders-preview',**data)
+        folder = preview['folders'][0]
+        self.assertEqual(folder['files'],len(files))
+        self.action('personal-folders-confirm',**data,signature=preview['signature'],selected={folder['path']:1})
+        records = self.ws.review(1)['files']
+        self.assertEqual({r['path'] for r in records},{str(p) for p in files})
+        self.assertTrue(all(r['enrollment_id']==1 for r in records))
+        self.assertEqual(next(r['kind'] for r in records if r['name']=='场景.c4d'),'其他')
+
+    def test_personal_folder_ambiguity_and_class_scope(self):
+        with self.ws.connect() as db:
+            db.executescript("""INSERT INTO sections(id,offering_id,code,name) VALUES(2,1,'B','二班');
+                INSERT INTO students VALUES(3,'230003','张三'),(4,'230004','王五');
+                INSERT INTO enrollments(id,section_id,student_id) VALUES(3,1,3),(4,2,4);""")
+        paths = [str(self.file(name+'/报告.pdf').parent) for name in ('张三','230001李四','230003','王五')]
+        data = dict(section=1,paths=paths)
+        preview = self.action('personal-folders-preview',**data)
+        self.assertEqual({Path(f['path']).name:f['student'] for f in preview['folders']},
+                         {'张三':None,'230001李四':None,'230003':3,'王五':None})
+        with self.assertRaisesRegex(ValueError,'当前班级'):
+            self.action('personal-folders-confirm',**data,signature=preview['signature'],selected={paths[0]:4})
+        self.assertFalse(self.ws.review(1)['files'])
+
     def test_recursive_preview_deduplicates_roots_and_same_names_without_mutation(self):
         a=self.file('第一组/视频/成片.MP4');b=self.file('第一组/230001/报告.pdf')
         c=self.file('第二组/230002/报告.pdf');self.file('附件/材料.zip')

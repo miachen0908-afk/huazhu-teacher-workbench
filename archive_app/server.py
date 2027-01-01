@@ -259,10 +259,17 @@ def application_action(ws, action, data):
     if action.startswith('archive-') and action != 'archive-location':
         from . import acceptance
         return acceptance.action(ws, action, data)
-    if action=='film-review-save':
-        return film_reviews.save(ws,data)
-    if action == 'report-review-save':
-        return ws.save_report(data)
+    if action in ('film-review-save', 'report-review-save', 'score'):
+        if action == 'film-review-save':
+            saved = film_reviews.save(ws, data)
+        elif action == 'report-review-save':
+            saved = ws.save_report(data)
+        else:
+            saved = ws.save_score(data['task'], data)
+        with ws.connect() as db:
+            if ws.task(db, data['task'])['kind'] == '期末作品':
+                saved['memberComments'] = film_reviews.member_comments(db, data['task'])
+        return saved
     if action == 'task-standard':
         return task_standard_action(ws, data)
     if action=='raw-organize':
@@ -370,6 +377,8 @@ def application_action(ws, action, data):
         return {'items':list(items.values()),'warnings':warnings}
     if action in ('pick-work-files','pick-work-folders'):
         return pick_work_files(folders=action=='pick-work-folders')
+    if action in ('personal-folders-preview','personal-folders-confirm'):
+        return review_import.personal_folders(ws,data,commit=action.endswith('-confirm'))
     if action in ('work-selection-preview', 'work-selection-confirm'):
         return review_import.work_selection(ws, data, commit=action.endswith('-confirm'))
     if action in ('group-image-preview', 'group-image-confirm'):
@@ -441,8 +450,6 @@ def application_action(ws, action, data):
         if not roots:
             raise ValueError('请至少选择一个作品目录。')
         return ws.scan(data['task'], roots)
-    if action == 'score':
-        return ws.save_score(data['task'], data)
     if action == 'grade-inputs':
         return grades.save_inputs(ws, data['section'], data['updates'])
     if action == 'grade-final-task':

@@ -92,6 +92,14 @@ class Workspace:
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             sync_existing_member_scores(self, db)
+            from .automation.adapters import ACADEMIC_URLS, LEGACY_ACADEMIC_URL
+            db.execute("UPDATE platform_connections SET entry_url=?, status='disconnected', "
+                       "updated_at=CURRENT_TIMESTAMP WHERE platform='academic' AND entry_url=?",
+                       (ACADEMIC_URLS[0], LEGACY_ACADEMIC_URL))
+            db.execute('UPDATE academic_portal SET url=? WHERE url=?',
+                       (ACADEMIC_URLS[0], LEGACY_ACADEMIC_URL))
+            from .acceptance import migrate_archive_mapping
+            migrate_archive_mapping(db)
 
     @contextmanager
     def connect(self):
@@ -296,8 +304,9 @@ class Workspace:
                     section['present'] = sum(bool(item['files']) for item in items)
             sources = [dict(row) for row in db.execute('SELECT * FROM sources ORDER BY id DESC')]
             portal = db.execute('SELECT url FROM academic_portal WHERE id=1').fetchone()
+        from .automation.adapters import ACADEMIC_URLS
         return {'offerings': offerings, 'sources': sources, 'directory': str(archive), 'statusOptions': STATUSES,
-                'academicPortal': portal['url'] if portal else ''}
+                'academicUrls': ACADEMIC_URLS, 'academicPortal': portal['url'] if portal else ACADEMIC_URLS[0]}
 
     def integration_data(self, offering, section=None):
         course = next((item for item in self.overview()['offerings'] if item['id'] == offering), None)
@@ -369,16 +378,17 @@ class Workspace:
             for file in files:
                 file['available'] = bool(file['available'] and Path(file['path']).is_file())
             scores = [decoded(row, 'parts', 'rubric') for row in db.execute('SELECT scores.*,(SELECT max(id) FROM score_history WHERE score_id=scores.id) revision FROM scores WHERE task_id=?', (task_id,))]
-            from .film_reviews import records,rubric,linked_member_totals
+            from .film_reviews import records,rubric,linked_member_totals,member_comments
             linked = linked_member_totals(db, task_id=task_id)
             for score in scores:
                 if score['id'] in linked:score['score'] = linked[score['id']]
+            comments = member_comments(db,task_id) if task['kind']=='期末作品' else {}
             films=records(db,task_id)
             film_rubric=task['rubric'].get('film') or rubric()
             reports = [self.report_record(row) for row in db.execute(
                 'SELECT * FROM individual_report_reviews WHERE task_id=?', (task_id,))]
         return {'task': task, 'students': students, 'groups': groups, 'files': files, 'scores': scores,
-                'films': films, 'filmRubric': film_rubric, 'reports': reports}
+                'films': films, 'filmRubric': film_rubric, 'reports': reports, 'memberComments':comments}
 
     def group(self, db, task, label, identity):
         return db.execute('''INSERT INTO work_groups(task_id,label,identity) VALUES(?,?,?)

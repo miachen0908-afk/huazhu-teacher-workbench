@@ -170,56 +170,47 @@ def export_appraisals(ws, task_id, section_id):
             (section_id, task['offering_id'])).fetchone()
         if not section:
             raise ValueError('请选择当前课程的教学班。')
-        rows = db.execute('''SELECT s.number,s.name,x.id score_id,x.score,x.appraisal,x.teacher_note FROM enrollments e
+        rows = db.execute('''SELECT e.id enrollment_id,s.number,s.name,x.id score_id,x.score,x.appraisal,x.teacher_note FROM enrollments e
             JOIN students s ON s.id=e.student_id LEFT JOIN scores x ON x.enrollment_id=e.id AND x.task_id=?
             WHERE e.section_id=? AND e.id NOT IN (SELECT enrollment_id FROM roster_removed) ORDER BY s.number''', (task_id, section_id)).fetchall()
-        from .film_reviews import linked_member_totals
+        from .film_reviews import linked_member_totals, member_comments
+        comments = member_comments(db, task_id, section_id) if task['kind'] == '期末作品' else {}
         linked = linked_member_totals(db, task_id=task_id, section_id=section_id)
     is_final = task['kind'] == '期末作品'
     title = '期末作品点评表' if is_final else '平时作业点评表'
     score_label = '期末成绩' if is_final else '平时作业成绩'
     data = [(row['number'], row['name'], linked.get(row['score_id'],row['score']),
-             '\n'.join(text for text in (row['appraisal'], row['teacher_note']) if text) or None) for row in rows]
+             (comments.get(row['enrollment_id']) if is_final else '\n'.join(
+                 text for text in (row['appraisal'], row['teacher_note']) if text)) or None) for row in rows]
     if not is_final:
         heading = appraisal_title(section)
-        return appraisal_workbook(section, title, title, '', score_label, '按照评分标准进行点评', data,
-                                  heading=heading, show_metadata=False), name_segment(heading) + '.xlsx'
-    scope = f"教学班 {section['name']}（{section['code']}）    任务 {task['title']}"
-    filename = name_segment(f"{section['term']}-{section['code']}-{title}-{task['title']}") + '.xlsx'
-    heading_suffix = '学生期末作业点评' if is_final else '学生平时作业点评'
-    return appraisal_workbook(section, title, heading_suffix, scope, score_label, '按照评分标准进行点评', data), filename
+        filename = name_segment(heading) + '.xlsx'
+    else:
+        heading = f"{section['department'] or ''}（{section['name']}+{section['course']}）学生期末作业点评".strip()
+        filename = name_segment(f"{section['term']}-{section['code']}-{title}-{task['title']}") + '.xlsx'
+    return appraisal_workbook(title, heading, score_label, '按照评分标准进行点评', data), filename
 
 
 def export_assignment_summary(ws, section_id):
     summary = read_summary(ws, section_id)
-    section = summary['section']
     title = '平时作业点评表'
     rows = [(row['number'], row['name'], row['average'], row['comment'] or None) for row in summary['rows']]
     filename = name_segment(summary['title']) + '.xlsx'
-    return appraisal_workbook(section, title, title, '', '平时作业平均成绩', '综合点评', rows,
-                              heading=summary['title'], show_metadata=False), filename
+    return appraisal_workbook(title, summary['title'], '平时作业平均成绩', '综合点评', rows), filename
 
 
-def appraisal_workbook(section, title, heading_suffix, scope, score_label, comment_label, rows, *, heading=None, show_metadata=True):
+def appraisal_workbook(title, heading, score_label, comment_label, rows):
     book = Workbook()
     sheet = book.active
     sheet.title = title
     width = [5.25, 17, 13, 15, 57.5]
     body_border = Border(**dict.fromkeys(('top', 'bottom', 'left', 'right'), Side(style='thin', color='333333')))
-    heading = heading or f"{section['department'] or ''} {section['course']}（{section['code']}）{heading_suffix}".strip()
-    metadata = [(heading, 16, True)]
-    if show_metadata:
-        metadata.extend([
-            (f"{section['term']}    课程 {section['course']}（{section['course_code']}）    任课教师 {section['teacher'] or '—'}", 10, False),
-            (scope, 10, False),
-        ])
-    for index, (value, size, bold) in enumerate(metadata, start=1):
-        sheet.merge_cells(start_row=index, start_column=1, end_row=index, end_column=5)
-        cell = set_cell(sheet, index, 1, value)
-        cell.font = Font(name='宋体', size=size, bold=bold)
-        cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
-        sheet.row_dimensions[index].height = max(27 if bold else 18, text_lines(value, 98) * (21 if bold else 15) + 4)
-    header_row = len(metadata) + 1
+    sheet.merge_cells('A1:E1')
+    cell = set_cell(sheet, 1, 1, heading)
+    cell.font = Font(name='宋体', size=16, bold=True)
+    cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+    sheet.row_dimensions[1].height = max(27, text_lines(heading, 98) * 21 + 4)
+    header_row = 2
     for column, (header, size) in enumerate(zip(('序号', '学号', '姓名', score_label, comment_label), width), 1):
         cell = set_cell(sheet, header_row, column, header)
         cell.font = Font(name='宋体', size=11, bold=True)

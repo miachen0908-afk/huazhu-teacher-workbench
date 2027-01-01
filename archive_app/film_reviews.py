@@ -150,3 +150,35 @@ def linked_member_totals(db, task_id=None, section_id=None):
         points = json.loads(row['rubric'])['film_adjustment']['points']
         results[row['id']] = member_total(film, points)[1] if film else None
     return results
+
+
+def member_comments(db, task_id, section_id=None):
+    """Derive the display text from saved reviews and current membership."""
+    query = """SELECT e.id, r.snapshot, s.appraisal, s.teacher_note,
+                      f.official, f.draft,
+                      ref.appraisal group_text, ref.teacher_note group_note
+        FROM enrollments e JOIN tasks t ON t.id=?
+        JOIN sections sec ON sec.id=e.section_id AND sec.offering_id=t.offering_id
+        LEFT JOIN scores s ON s.task_id=t.id AND s.enrollment_id=e.id
+        LEFT JOIN individual_report_reviews r ON r.task_id=t.id AND r.enrollment_id=e.id
+        LEFT JOIN group_members m ON m.enrollment_id=e.id AND m.group_id IN
+            (SELECT g.id FROM work_groups g LEFT JOIN group_section_scope scope ON scope.group_id=g.id
+             WHERE g.task_id=t.id AND (scope.section_id IS NULL OR scope.section_id=e.section_id))
+        LEFT JOIN group_film_reviews f ON f.group_id=m.group_id AND f.task_id=t.id
+        LEFT JOIN scores ref ON ref.group_id=m.group_id AND ref.task_id=t.id
+        WHERE e.id NOT IN (SELECT enrollment_id FROM roster_removed)"""
+    args = [task_id]
+    if section_id is not None:
+        query += ' AND e.section_id=?'
+        args.append(section_id)
+    result = {}
+    for row in db.execute(query, args):
+        film = effective_film(row['official'], row['draft'])
+        group = (film.get('final') or '').strip() if film else ' '.join(
+            text.strip() for text in (row['group_text'], row['group_note']) if text and text.strip())
+        report = json.loads(row['snapshot'] or '{}')
+        parts = (report.get('appraisal'), report.get('teacher_note'), row['appraisal'], row['teacher_note'])
+        personal = '\n'.join(dict.fromkeys(text.strip() for text in parts if text and text.strip()))
+        result[row['id']] = (f'小组：{group}\n个人：{personal}' if group and personal
+                             else group or personal)
+    return result

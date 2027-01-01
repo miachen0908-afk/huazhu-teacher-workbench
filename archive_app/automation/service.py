@@ -85,6 +85,8 @@ class SyncService:
                 db.execute('BEGIN IMMEDIATE')
                 if db.execute("SELECT 1 FROM sync_tasks WHERE platform=? AND status IN ('queued','running')", (platform,)).fetchone():
                     raise ValueError('请等待当前操作完成后修改连接设置。')
+                previous_url = db.execute('SELECT entry_url FROM platform_connections WHERE platform=?',
+                                          (platform,)).fetchone()[0]
                 prior=db.execute('SELECT mode FROM platform_browser_preferences WHERE platform=?',(platform,)).fetchone()
                 old_mode=prior[0] if prior else 'auto'
                 mode=data.get('browser_mode',old_mode)
@@ -92,7 +94,7 @@ class SyncService:
                 db.execute('INSERT INTO platform_browser_preferences VALUES(?,?) ON CONFLICT(platform) DO UPDATE SET mode=excluded.mode',(platform,mode))
                 db.execute('''UPDATE platform_connections SET entry_url=?,account_label=?,status='disconnected',
                     updated_at=CURRENT_TIMESTAMP WHERE platform=?''', (url, label, platform))
-            if mode!=old_mode and self.thread and self.thread.is_alive():
+            if (mode!=old_mode or url!=previous_url) and self.thread and self.thread.is_alive():
                 self.commands.put(('browser-reset',platform))
         return self.overview()
 

@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import os
 import re
 import sqlite3
@@ -66,7 +67,7 @@ def file_candidate(path, kind, students, groups, memberships):
     return group, None, '待匹配' if method == '辅助材料' else method
 
 
-def collect_work_paths(values):
+def collect_work_paths(values, *, all_formats=False):
     """Read user-selected roots without following links or modifying the workspace."""
     if not isinstance(values,list) or not values or any(not isinstance(v,str) or not v.strip().strip('"') for v in values):
         raise ValueError('请选择作品文件或文件夹。')
@@ -83,7 +84,7 @@ def collect_work_paths(values):
         try:
             if path.is_symlink():issue('已跳过符号链接',path);return
             if not path.is_file():issue('文件不可读取',path);return
-            if path.suffix.lower() not in KINDS:issue('不支持的文件格式',path);return
+            if not all_formats and path.suffix.lower() not in KINDS:issue('不支持的文件格式',path);return
             # Verify access without loading large video files.
             with path.open('rb') as stream:stream.read(1)
             resolved=path.resolve(strict=True);key=os.path.normcase(str(resolved))
@@ -121,6 +122,124 @@ def collect_work_paths(values):
     return list(found.values()),list(issues.values())
 
 
+def folder_candidate(name, students):
+    label = clean(name)
+    if group_number(label) and not re.search(r'\d{6,}',label):
+        return None, ''
+    compact = re.sub(r'[\s_+·-]+', '', label)
+    numbers = set(re.findall(r'\d+',label))
+    by_number = [s for s in students if s['number'] and s['number'] in numbers]
+    by_name = [s for s in students if s['name'] and s['name'] in compact]
+    if by_number:
+        if len(by_number)!=1 or any(s['name']!=by_number[0]['name'] for s in by_name):
+            return None, '学号与姓名冲突'
+        student = by_number[0]
+        if any(len(n)>=6 and n!=student['number'] for n in numbers):
+            return None, '多个学号，待确认'
+        if not by_name:
+            remainder = compact.replace(student['number'],'')
+            if remainder and not re.fullmatch(r'(?:.*班|期末作业|期末作品|作业|作品|提交|补交|报告|灯光设计)+',remainder):
+                return None, '请核对学号与姓名'
+        return student['id'], ''
+    if any(len(n)>=6 for n in numbers):
+        return None, '学号与名册不符'
+    if len(by_name)==1:
+        return by_name[0]['id'], ''
+    if by_name:
+        return None, '姓名重复或多个候选'
+    if compact.isdigit() or re.fullmatch(r'\d+[\u3400-\u9fff]+|[\u3400-\u9fff]+\d+',compact):
+        return None, '学号或姓名与名册不符'
+    return None, ''
+
+
+def personal_folders(ws, data, commit=False):
+    from hashlib import sha256
+    paths = data['paths']
+    if not isinstance(paths,list) or not paths or any(not isinstance(p,str) or not Path(p).is_dir() for p in paths):
+        raise ValueError('请选择个人文件夹或全班总目录。')
+    if any(Path(p).is_symlink() for p in paths):
+        raise ValueError('请选择原始文件夹。')
+    roots = sorted({Path(p).resolve() for p in paths}, key=lambda p:(len(p.parts),str(p)))
+    found, warnings = collect_work_paths([str(p) for p in roots], all_formats=True)
+    section = int(data['section'])
+    with ws.connect() as db:
+        if commit:
+            db.execute('BEGIN IMMEDIATE')
+        task = ws.task(db,data['task'])
+        groups = section_groups(db,task,section)
+        roster, _, memberships = review_roster(ws,db,task)
+        students = [s for s in roster if s['section_id']==section and s['identity_status']=='confirmed']
+        names = {s['id']:s['name'] for s in roster}
+        allowed = {s['id'] for s in students}
+        group_names = {g['id']:g['label'] for g in groups}
+        existing = {r['path']:r for r in db.execute('SELECT * FROM work_files WHERE task_id=?',(task['id'],))}
+        folders = {}
+        blocked = set()
+        shared = []
+        for path, _ in found:
+            root = next(p for p in roots if path.is_relative_to(p))
+            chain = list(reversed([p for p in path.parents if p.is_relative_to(root)]))
+            for directory in chain:
+                student, issue = folder_candidate(directory.name, students)
+                if student or issue:
+                    if directory==root and not student and len(chain)>1 and '班' in root.name and not re.search(r'\d{6,}', root.name):
+                        continue
+                    break
+            else:
+                if path.suffix.lower() not in KINDS:
+                    continue
+                kind = KINDS[path.suffix.lower()]
+                group, student, method = file_candidate(path,kind,students,groups,memberships)
+                if group and not student and method in ('小组共享','小组附件'):
+                    shared.append((path,group))
+                    continue
+                directory = next((p for p in reversed(chain) if p!=root and not group_number(p.name)),root)
+                student, issue = None, '请选择学生'
+            key = str(directory)
+            folder = folders.setdefault(key,dict(path=key,student=student,issue=issue,conflicts=[],files=[]))
+            current = existing.get(str(path))
+            wrong_class = current and (
+                current['enrollment_id'] is not None and current['enrollment_id'] not in allowed or
+                current['group_id'] is not None and current['group_id'] not in group_names)
+            if wrong_class:
+                blocked.add(key)
+            if wrong_class or current and current['manual'] and (not student or current['enrollment_id']!=student):
+                previous = names.get(current['enrollment_id']) or group_names.get(current['group_id']) or '未关联'
+                folder['conflicts'].append(f'{path.name} · 原归属 {previous}')
+                folder['issue'] = '原关联班级冲突' if key in blocked else '手动关联冲突'
+            folder['files'].append((str(path),file_baseline(current),current['available'] if current else None))
+        for key in blocked:
+            folders[key]['blocked'] = True
+        signature = sha256(packed([task['id'],section,students,memberships,folders,
+                                   [(str(p),g,file_baseline(existing.get(str(p)))) for p,g in shared]]).encode()).hexdigest()
+        if not commit:
+            return dict(signature=signature,warnings=warnings,shared=len(shared),
+                        folders=[{**f,'files':len(f['files'])} for f in folders.values()])
+        if signature != data.get('signature'):
+            raise ValueError('文件、名册或关联已变化，请重新预览。')
+        selected = data.get('selected',{})
+        if not isinstance(selected,dict) or not selected.keys() <= folders.keys():
+            raise ValueError('请重新核对文件夹。')
+        rows = []
+        for key, student in selected.items():
+            if key in blocked or type(student)!=int or student not in allowed:
+                raise ValueError('请选择当前班级的学生。')
+            group = memberships.get(student)
+            for path, baseline, available in folders[key]['files']:
+                if available and baseline[2]==student and baseline[1]==group:
+                    continue
+                rows.append(dict(path=path,section=section,baseline=baseline,student=student,group=group,
+                                 edited=True,folder_auto=not folders[key]['issue'] and student==folders[key]['student']))
+        for path, group in shared:
+            current = existing.get(str(path))
+            if not current:
+                rows.append(dict(path=str(path),section=section,baseline=None,student=None,group=group))
+        for offset in range(0,len(rows),200):
+            work_selection_batch(ws,dict(task=task['id'],section=section,rows=rows[offset:offset+200]),
+                                 commit=True,connection=db)
+        return {'files':len(rows),'folders':len(selected)}
+
+
 def work_selection(ws,data,commit=False):
     if commit:return work_selection_batch(ws,data,commit=True)
     with ws.connect() as db:ws.task(db,data['task'])
@@ -136,7 +255,7 @@ def work_selection(ws,data,commit=False):
     return {'rows':rows,'warnings':warnings,'discovered':len(found)}
 
 
-def work_selection_batch(ws,data,commit=False):
+def work_selection_batch(ws,data,commit=False,connection=None):
     values=data.get('rows') if commit else data.get('paths')
     if not isinstance(values,list) or not 0<len(values)<=200:
         raise ValueError('每批请提交 1 至 200 个作品文件。')
@@ -146,15 +265,15 @@ def work_selection_batch(ws,data,commit=False):
         raw=value.get('path','') if commit and isinstance(value,dict) else value
         try:
             path=path_input(str(raw).strip().strip('"'))
-            if path.suffix.lower() not in KINDS or path.name.startswith(('.', '~$')):
+            if (connection is None and path.suffix.lower() not in KINDS) or path.name.startswith(('.', '~$')):
                 raise ValueError(f'不支持的作品文件：{path.name}')
             candidates.setdefault(os.path.normcase(str(path)),(path,value))
         except (ValueError,OSError) as error:
             if not partial:raise
             failed.append({'path':str(raw),'error':str(error)})
 
-    with ws.connect() as db:
-        if commit:db.execute('BEGIN IMMEDIATE')
+    with (nullcontext(connection) if connection else ws.connect()) as db:
+        if commit and not connection:db.execute('BEGIN IMMEDIATE')
         task=ws.task(db,data['task'])
         students,groups,memberships=review_roster(ws,db,task)
         section=data.get('section')
@@ -169,7 +288,7 @@ def work_selection_batch(ws,data,commit=False):
                 if commit:db.execute('SAVEPOINT work_item')
                 current=db.execute('SELECT * FROM work_files WHERE task_id=? AND path=?',(task['id'],str(path))).fetchone()
                 baseline=file_baseline(current)
-                kind='分工表' if re.search('分工|成员表',path.stem) else KINDS[path.suffix.lower()]
+                kind='分工表' if re.search('分工|成员表',path.stem) else KINDS.get(path.suffix.lower(),'其他')
                 if current and (current['manual'] or (kind!='视频' and (current['group_id'] or current['enrollment_id']))):
                     group,student,method=current['group_id'],current['enrollment_id'],current['match']
                 else:group,student,method=file_candidate(path,kind,students,groups,memberships)
@@ -193,6 +312,8 @@ def work_selection_batch(ws,data,commit=False):
                 if edited:
                     group,student=value.get('group'),value.get('student')
                     method='手动关联学生' if student else ('手动关联小组' if group else '待匹配（已手动清空）')
+                    if connection and value.get('folder_auto'):
+                        method='个人文件夹匹配'
                     if value.get('automatic_group') and group and kind=='视频' and not student:
                         method='小组共享'
                 elif (group,student)!=(value.get('group'),value.get('student')):
@@ -207,7 +328,7 @@ def work_selection_batch(ws,data,commit=False):
                         VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(task_id,path) DO UPDATE SET group_id=excluded.group_id,
                         enrollment_id=excluded.enrollment_id,kind=excluded.kind,match=excluded.match,manual=excluded.manual,
                         available=1,metadata=excluded.metadata''',
-                        (task['id'],group,student,str(path),path.name,kind,method,int((edited and not value.get('automatic_group')) or bool(current and current['manual'])),'',packed(metadata)))
+                        (task['id'],group,student,str(path),path.name,kind,method,int((edited and method!='个人文件夹匹配' and not value.get('automatic_group')) or bool(current and current['manual'])),'',packed(metadata)))
                     changed=True
                 db.execute('RELEASE work_item');saved.append(str(path))
             except (ValueError,OSError,sqlite3.IntegrityError) as error:

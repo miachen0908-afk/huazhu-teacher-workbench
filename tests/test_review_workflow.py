@@ -79,6 +79,22 @@ class ReviewWorkflowTests(unittest.TestCase):
             {'name': '报告', 'max': 40, 'scope': '个人', 'words': [[], []]},
         ] if detailed else []}
 
+    def test_dimension_tags_optional_and_exported(self):
+        with self.workspace.connect() as db:
+            rubric = self.workspace.task(db, 3)['rubric']
+            rubric['dimension_tags'] = True
+            rubric['dimensions'][0]['words'][0].append('层次清晰')
+            db.execute('UPDATE tasks SET rubric=? WHERE id=3', (packed(rubric),))
+        data = {'student': 1, 'parts': [50, 34], 'choices': [[], []]}
+        self.assertEqual(self.workspace.save_score(3, data)['appraisal'], '')
+        data['choices'][0] = ['用光鲜明', '层次清晰']
+        self.workspace.save_score(3, data)
+        content, _ = export_appraisals(self.workspace, 3, 1)
+        self.assertIn('用光鲜明；层次清晰。', list(load_workbook(BytesIO(content)).active.values)[2])
+        data['parts'][0] = 40
+        with self.assertRaisesRegex(ValueError, '当前档次'):
+            self.workspace.save_score(3, data)
+
     def import_request(self, text, mappings):
         return self.import_document('学习通.csv', text.encode(), mappings)
 
@@ -278,21 +294,54 @@ class ReviewWorkflowTests(unittest.TestCase):
             ('表格 2', [['另一张表']]),
         ])
 
+    def test_final_comments_follow_current_membership_and_saved_reviews(self):
+        ws = self.workspace
+        with ws.connect() as db:
+            db.executescript("""
+                INSERT INTO work_groups VALUES(2,3,'参考组','class:1:参考组'),(3,3,'参考组','class:2:参考组');
+                INSERT INTO group_section_scope VALUES(1,1),(2,1),(3,2);
+                INSERT INTO group_members VALUES(1,1,0),(1,2,0),(3,6,0);
+                INSERT INTO group_film_reviews VALUES
+                    (3,1,NULL,'{"final":"光线自然"}',1,CURRENT_TIMESTAMP),
+                    (3,2,NULL,'{"final":"影调统一"}',1,CURRENT_TIMESTAMP),
+                    (3,3,NULL,'{"final":"另一班"}',1,CURRENT_TIMESTAMP);
+                INSERT INTO individual_report_reviews VALUES
+                    (3,1,'{"appraisal":"报告清晰","teacher_note":"教师补充"}',1,CURRENT_TIMESTAMP);
+            """)
+        ws.save_score(3, {'student':1,'parts':[50,34],'note':'教师补充'})
+        def exported(section):
+            return load_workbook(BytesIO(export_appraisals(ws,3,section)[0])).active
+        sheet = exported(1)
+        self.assertEqual(sheet['E3'].value,'小组：光线自然\n个人：报告清晰\n教师补充\n总评良好；用光鲜明。')
+        self.assertEqual(sheet['E4'].value,'光线自然')
+        self.assertEqual(sheet['E3'].value,ws.review(3)['memberComments'][1])
+        self.assertEqual(exported(2)['E3'].value,'另一班')
+        with ws.connect() as db:
+            db.execute("UPDATE group_film_reviews SET draft=? WHERE group_id=1",(packed({'total':90,'final':'光比准确'}),))
+            db.execute('UPDATE group_members SET group_id=2 WHERE enrollment_id=1')
+        sheet = exported(1)
+        self.assertTrue(sheet['E3'].value.startswith('小组：影调统一'))
+        self.assertEqual(sheet['E4'].value,'光比准确')
+        with ws.connect() as db:
+            db.execute('DELETE FROM group_members WHERE enrollment_id=1')
+        self.assertEqual(exported(1)['E3'].value,'报告清晰\n教师补充\n总评良好；用光鲜明。')
+
     def test_exports_use_saved_personal_grade_and_latest_comments(self):
         self.workspace.save_score(3, {'group': 1, 'parts': [59]})
         self.workspace.save_score(3, {'student': 1, 'parts': [50, 34], 'note': '教师补充'})
         payload, name = export_appraisals(self.workspace, 3, 1)
         sheet = load_workbook(BytesIO(payload)).active
         self.assertIn('期末作品点评表', name)
-        self.assertIn('测试照明', sheet['A1'].value)
-        self.assertEqual(sheet['B5'].value, '0001')
-        self.assertEqual(sheet['D5'].value, 84)
-        self.assertEqual(sheet['E5'].value, '总评良好；用光鲜明。\n教师补充')
-        self.assertIsNone(sheet['D6'].value)
+        self.assertEqual(sheet['A1'].value, '示例学院（教学班甲+测试照明）学生期末作业点评')
+        self.assertEqual([cell.value for cell in sheet[2]], ['序号','学号','姓名','期末成绩','按照评分标准进行点评'])
+        self.assertEqual(sheet['B3'].value, '0001')
+        self.assertEqual(sheet['D3'].value, 84)
+        self.assertEqual(sheet['E3'].value, '总评良好；用光鲜明。\n教师补充')
+        self.assertIsNone(sheet['D4'].value)
         self.workspace.save_score(3, {'student': 1, 'parts': [20, 25]})
         latest = load_workbook(BytesIO(export_appraisals(self.workspace, 3, 1)[0])).active
-        self.assertEqual(latest['D5'].value, 45)
-        self.assertIn('总评待提升', latest['E5'].value)
+        self.assertEqual(latest['D3'].value, 45)
+        self.assertIn('总评待提升', latest['E3'].value)
         payload, filename = export_appraisals(self.workspace, 1, 2)
         sheet = load_workbook(BytesIO(payload)).active
         self.assertEqual(sheet['A1'].value, read_summary(self.workspace, 2)['title'])
